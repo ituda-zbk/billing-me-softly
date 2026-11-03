@@ -44,7 +44,7 @@ Moze se postaviti kao prava environment varijabla (nacin se razlikuje po OS-u: `
 | `GEMINI_REQUESTS_PER_MINUTE` | `2` | Maksimalan broj zahtjeva po minuti (sliding window, 60 s) |
 | `GEMINI_MAX_429_RETRIES` | `4` | Broj ponovnih pokusaja kod rate limita (429) |
 | `ONEDRIVE_IMPORT_DIR` | *(prazno)* | Putanja do OneDrive foldera za grupni uvoz racuna (npr. `C:\Users\<ime>\OneDrive\...` na Windowsu, ili put do lokalno sinkroniziranog foldera na Linuxu/macOS) |
-| `MOBILE_EXPORT_DIR` | *zadano u `config.py`* | Postojeći folder za `Racuni_izvoz.html`, HTML izvoz svih računa za čitanje na mobitelu. Osvježava se kad se pregleda zadnji račun iz učitavanja i na gumb **Izvoz** (prazno = isključeno). Zadanu vrijednost prilagodite u `config.py` |
+| `MOBILE_EXPORT_DIR` | *(prazno)* | Postojeći folder za `Racuni.html`, HTML izvoz svih računa za čitanje na mobitelu. Osvježava se kad se pregleda zadnji račun iz učitavanja i na gumb **Izvoz** (prazno = isključeno) |
 | `BILLING_DATA_DIR` | `~/BillingMeSoftly` | Gdje se sprema `receipts.db` i `uploads/`; promijeni samo ako zadana lokacija u home folderu ne odgovara |
 
 ### Konfiguracijski parametri (`config.py`)
