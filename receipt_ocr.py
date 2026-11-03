@@ -44,6 +44,8 @@ from config import (
     GEMINI_MAX_429_RETRIES,
     GEMINI_IMAGES_PER_REQUEST,
     ONEDRIVE_IMPORT_DIR,
+    MOBILE_EXPORT_DIR,
+    MOBILE_EXPORT_FILENAME,
 )
 
 try:
@@ -1939,6 +1941,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             INDEX_TEMPLATE,
             receipts=receipts,
             error_message=request.args.get("error"),
+            notice_message=request.args.get("notice"),
             progress=[],
             sort_by=sort_by,
             direction=direction,
@@ -2245,6 +2248,22 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             processed_entries, batch_errors, batch["lang"], batch["model"]
         )
 
+    def _index_after_upload() -> Response:
+        """Povratak na dashboard kad je pregledan zadnji račun iz učitavanja."""
+        export_error = _refresh_mobile_export(db_path)
+        if export_error:
+            return redirect(url_for("index", error=f"Izvoz za mobitel nije osvježen: {export_error}"))
+        return redirect(url_for("index"))
+
+    @app.route("/export_mobile", methods=["POST"])
+    def export_mobile() -> Response:
+        if not MOBILE_EXPORT_DIR:
+            return redirect(url_for("index", error="Izvoz nije uključen: MOBILE_EXPORT_DIR u config.py je prazan."))
+        export_error = _refresh_mobile_export(db_path)
+        if export_error:
+            return redirect(url_for("index", error=f"Izvoz nije uspio: {export_error}"))
+        return redirect(url_for("index", notice=f"Izvoz je osvježen: {_mobile_export_path()}"))
+
     @app.route("/receipt/save_new", methods=["POST"])
     def save_new_receipt() -> str:
         image_path = request.form.get("image_path") or ""
@@ -2312,7 +2331,8 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
 
         if image_path and not image_path.startswith("manual://"):
             resize_image(image_path)
-        return redirect(url_for("index"))
+        # Pregledan je zadnji račun iz niza: učitavanje je završeno.
+        return _index_after_upload()
 
     @app.route("/receipt/discard_new", methods=["POST"])
     def discard_new_receipt() -> str:
@@ -2345,7 +2365,8 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         if pending_payloads:
             return _render_next_pending_entry(pending_payloads, default_lang, default_model)
 
-        return redirect(url_for("index"))
+        # Zadnji račun iz niza je odbačen, a raniji iz istog niza su možda spremljeni.
+        return _index_after_upload()
 
     @app.route("/receipt/<int:receipt_id>/attach_image", methods=["POST"])
     def attach_image(receipt_id: int):
@@ -3378,6 +3399,9 @@ INDEX_TEMPLATE = (
       </div>
       <div class="topbar-actions">
         <a class="button button-onbar" href="/">Osvježi</a>
+        <form method="post" action="{{ url_for('export_mobile') }}" style="margin:0;">
+          <button class="button button-onbar" type="submit" title="Osvježi HTML izvoz svih računa za čitanje na mobitelu">Izvoz</button>
+        </form>
       </div>
     </div>
     <div class="page">
@@ -3385,6 +3409,9 @@ INDEX_TEMPLATE = (
       <div class="alert alert-error">
         Dogodila se greška: {{ error_message }}
       </div>
+    {% endif %}
+    {% if notice_message %}
+      <div class="alert alert-success">{{ notice_message }}</div>
     {% endif %}
     {% if progress %}
       <div class="card" style="margin-top:1rem;">
@@ -4671,6 +4698,487 @@ def _build_receipt_data_from_payload(
         time=time_value,
         image_hash=image_hash,
     )
+
+
+# Samostalna HTML stranica za čitanje računa na mobitelu (vidi export_receipts_html).
+# Radi bez servera i interneta: svi su podaci ugrađeni kao JSON, a retci se
+# iscrtavaju tek kad se otvori mjesec. Sirovi string jer sadrži JS regexe; nije
+# Jinja template, __DATA__ se zamjenjuje običnom zamjenom teksta.
+MOBILE_EXPORT_TEMPLATE = r"""<!DOCTYPE html>
+<html lang="hr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Računi</title>
+<style>
+:root {
+  --paper: #F2F4EC; --card: #FFFFFF; --ink: #1C2620; --soft: #4B564A;
+  --stamp: #B23A2E; --stripe: #E6EFDF; --border: #C9D2C2; --bar: #1C2620; --on-bar: #F2F4EC;
+  --chip: #FFFFFF; --ok: #2F6B3A;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Roboto Mono", monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #141A16; --card: #1E2621; --ink: #E7ECE3; --soft: #A3AEA1;
+    --stamp: #E88476; --stripe: #243029; --border: #36423A; --bar: #0D120F; --on-bar: #E7ECE3;
+    --chip: #1E2621; --ok: #7CC48A;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.4 var(--sans); }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--stamp); outline-offset: 2px; }
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+header { position: sticky; top: 0; z-index: 5; background: var(--bar); color: var(--on-bar);
+  padding: max(10px, env(safe-area-inset-top)) 16px 10px; }
+.brand { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+.brand b { font: 700 14px var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+.brand span { font-size: 12px; opacity: .75; white-space: nowrap; }
+.search { position: relative; }
+.search input { width: 100%; height: 44px; padding: 0 44px 0 12px; font-size: 16px; color: var(--ink);
+  background: var(--card); border: 1px solid var(--border); border-radius: 8px; -webkit-appearance: none; appearance: none; }
+.search input::-webkit-search-cancel-button { display: none; }
+.clear { position: absolute; right: 0; top: 0; width: 44px; height: 44px; text-align: center; color: var(--soft); font-size: 20px; }
+
+.controls { padding: 10px 0 2px; }
+.chips { display: flex; gap: 8px; overflow-x: auto; padding: 0 16px 8px; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chip { flex: none; min-height: 40px; padding: 0 14px; background: var(--chip); border: 1px solid var(--border);
+  border-radius: 20px; font: 600 14px var(--mono); }
+.chip[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 0 16px 8px; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg button { min-height: 40px; padding: 0 14px; font-size: 14px; background: var(--chip); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+.sort { min-height: 40px; font-size: 14px; color: var(--soft); text-decoration: underline; text-underline-offset: 3px; }
+
+.summary { margin: 0; padding: 4px 16px 10px; font-size: 14px; color: var(--soft); }
+.summary strong { color: var(--ink); font-weight: 600; }
+#controls[hidden] + .summary { padding-top: 12px; }
+main { padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
+
+.month { border-top: 1px solid var(--border); background: var(--card); }
+.month:last-child { border-bottom: 1px solid var(--border); }
+.mrow { display: flex; width: 100%; min-height: 56px; align-items: center; gap: 10px; padding: 8px 16px; }
+.mrow .t { flex: 1; min-width: 0; }
+.mrow .t b { display: block; font-weight: 600; }
+.mrow .t small { color: var(--soft); font-size: 13px; }
+.mrow .num { font-weight: 600; }
+.chev { flex: none; width: 16px; height: 16px; color: var(--soft); transition: transform .12s; }
+[aria-expanded="true"] > .chev { transform: rotate(90deg); }
+.mrow[aria-expanded="true"] { position: sticky; top: var(--head, 110px); z-index: 2; background: var(--stripe); }
+
+.row { display: flex; width: 100%; min-height: 52px; align-items: center; gap: 10px; padding: 8px 16px;
+  border-top: 1px solid var(--border); }
+.row .t { flex: 1; min-width: 0; }
+.row .t b { display: block; font-weight: 500; overflow-wrap: anywhere; }
+.row .t small { display: block; color: var(--soft); font-size: 13px; }
+.rbody { background: var(--paper); border-top: 1px solid var(--border); padding: 4px 0 8px; }
+.line { display: flex; gap: 10px; padding: 8px 16px; align-items: flex-start; }
+.line + .line { border-top: 1px dashed var(--border); }
+.line .t { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.line small { display: block; color: var(--soft); font-size: 13px; }
+.icon { flex: none; width: 20px; height: 20px; margin-top: 1px; color: var(--soft); }
+.neg { color: var(--ok); }
+.pill { display: inline-block; font-size: 11px; line-height: 16px; padding: 0 6px; margin-left: 4px; border: 1px solid currentColor; border-radius: 3px; }
+.pill.w { color: var(--ok); }
+.note { padding: 8px 16px; font-size: 13px; color: var(--soft); }
+.more { display: block; width: 100%; min-height: 48px; text-align: center; font-weight: 600; color: var(--stamp); border-top: 1px solid var(--border); }
+.empty { padding: 32px 16px; text-align: center; color: var(--soft); }
+#boot { padding: 32px 16px; color: var(--soft); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header id="head">
+  <div class="brand"><b>Billing me softly</b><span id="stamp"></span></div>
+  <div class="search">
+    <input id="q" type="search" placeholder="Traži stavku, kategoriju, iznos, datum" aria-label="Pretraga stavki" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+    <button id="clear" class="clear" type="button" aria-label="Obriši pretragu" hidden>×</button>
+  </div>
+</header>
+
+<div id="controls" class="controls" hidden>
+  <div class="chips" id="years" role="group" aria-label="Godina"></div>
+  <div class="toolbar">
+    <div class="seg" role="group" aria-label="Prikaz">
+      <button id="modeR" type="button">Računi</button>
+      <button id="modeI" type="button">Stavke</button>
+    </div>
+    <button id="sort" class="sort" type="button"></button>
+  </div>
+</div>
+<p id="summary" class="summary" aria-live="polite"></p>
+<main id="main">
+  <div id="boot">Učitavanje… Ako ovo ne nestane, pregled datoteke ne podržava skripte: otvorite je u pregledniku (Chrome ili Safari).</div>
+</main>
+<noscript><div class="empty">Za prikaz je potreban JavaScript. Otvorite datoteku u pregledniku (Chrome ili Safari).</div></noscript>
+
+<script id="data" type="application/json">__DATA__</script>
+<script>
+(function () {
+  "use strict";
+  var D = JSON.parse(document.getElementById("data").textContent);
+  var PAGE = 60;
+  var MONTHS = ["Siječanj","Veljača","Ožujak","Travanj","Svibanj","Lipanj","Srpanj","Kolovoz","Rujan","Listopad","Studeni","Prosinac"];
+  var main = document.getElementById("main");
+  var summary = document.getElementById("summary");
+  var qInput = document.getElementById("q");
+  var clearBtn = document.getElementById("clear");
+  var controls = document.getElementById("controls");
+  var yearsEl = document.getElementById("years");
+  var modeR = document.getElementById("modeR");
+  var modeI = document.getElementById("modeI");
+  var sortBtn = document.getElementById("sort");
+
+  // r = [id, datum, vrijeme, ukupno, izvor(0 slika, 1 Excel), garancija, stavke]; stavka = [opis, kat, kol, jed, iznos]
+  var receipts = D.r.map(function (a) {
+    var items = a[6].map(function (s) { return { d: s[0], c: s[1], q: s[2], u: s[3], t: s[4] }; });
+    var sum = 0;
+    items.forEach(function (i) { sum += i.t || 0; });
+    var rec = { id: a[0], date: a[1], time: a[2], total: a[3], excel: a[4] === 1, w: a[5] === 1, items: items, sum: sum, month: a[1].slice(0, 7) };
+    items.forEach(function (i) { i.r = rec; });
+    return rec;
+  });
+  var byId = {};
+  receipts.forEach(function (r) { byId[r.id] = r; });
+
+  var months = {};
+  receipts.forEach(function (r) {
+    var m = months[r.month] || (months[r.month] = { key: r.month, receipts: [], sum: 0, items: 0 });
+    m.receipts.push(r); m.sum += r.sum; m.items += r.items.length;
+  });
+  var years = Object.keys(months).map(function (k) { return k.slice(0, 4); })
+    .filter(function (y, i, a) { return a.indexOf(y) === i; }).sort().reverse();
+
+  var state = { year: years[0], mode: "r", desc: true, q: "" };
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function fmt(n) { return n.toLocaleString("hr-HR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+  // Prije uvođenja eura (1.1.2023.) iznosi u bazi su u kunama.
+  function cur(date) { var y = date.slice(0, 4); return y !== "0000" && y < "2023" ? "kn" : "€"; }
+  function money(n, date) { return n == null ? "–" : fmt(n) + " " + cur(date); }
+  function dateHr(s) { if (s.slice(0, 4) === "0000") return "Bez datuma"; return s.slice(8, 10) + "." + s.slice(5, 7) + "." + s.slice(0, 4) + "."; }
+  function yearName(y) { return y === "0000" ? "Bez datuma" : y; }
+  function monthName(key) { if (key.slice(0, 4) === "0000") return "Bez datuma"; return MONTHS[+key.slice(5, 7) - 1] + " " + key.slice(0, 4); }
+  function plural(n, one, few, many) {
+    var d = n % 10, h = n % 100;
+    if (d === 1 && h !== 11) return n + " " + one;
+    if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return n + " " + few;
+    return n + " " + many;
+  }
+  function plRac(n) { return plural(n, "račun", "računa", "računa"); }
+  function plSt(n) { return plural(n, "stavka", "stavke", "stavki"); }
+  function icon(c) {
+    var inner = c >= 0 ? D.icons[c] : "";
+    return '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + "</svg>";
+  }
+  var CHEV = '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+  function norm(s) {
+    return String(s).toLowerCase().replace(/đ/g, "d").normalize("NFD").replace(/[̀-ͯ]/g, "");
+  }
+  function catName(c) { return c >= 0 ? D.cats[c] : "Bez kategorije"; }
+  function sign(t) { return t != null && t < 0 ? " neg" : ""; }
+
+  function moneyPair(eur, kn) {
+    var parts = [];
+    if (eur !== null) parts.push(fmt(eur) + " €");
+    if (kn !== null) parts.push(fmt(kn) + " kn");
+    return parts.join(" + ") || "0,00";
+  }
+
+  function monthRow(key, sub, amount, open) {
+    return '<section class="month"><button type="button" class="mrow" data-act="month" data-m="' + key + '" aria-expanded="' + (open ? "true" : "false") + '">' +
+      '<span class="t"><b>' + monthName(key) + "</b><small>" + esc(sub) + "</small></span>" +
+      '<span class="num">' + esc(amount) + "</span>" + CHEV + "</button><div class=\"mbody\"></div></section>";
+  }
+
+  function receiptRowHtml(r) {
+    var label = r.excel ? "Uvoz iz Excela" : (r.time ? r.time.slice(0, 5) : "");
+    return '<button type="button" class="row" data-act="rec" data-id="' + r.id + '" aria-expanded="false">' +
+      '<span class="t"><b>' + dateHr(r.date) + (r.w ? '<span class="pill w">Garancija</span>' : "") + "</b>" +
+      "<small>" + esc([label, plSt(r.items.length)].filter(Boolean).join(" · ")) + "</small></span>" +
+      '<span class="num">' + money(r.total != null ? r.total : r.sum, r.date) + "</span>" + CHEV + "</button>";
+  }
+  function itemRowHtml(i) {
+    return '<button type="button" class="row" data-act="rec" data-id="' + i.r.id + '" aria-expanded="false">' + icon(i.c) +
+      '<span class="t"><b>' + esc(i.d) + "</b><small>" + dateHr(i.r.date) + " · " + esc(catName(i.c)) + "</small></span>" +
+      '<span class="num' + sign(i.t) + '">' + money(i.t, i.r.date) + "</span>" + CHEV + "</button>";
+  }
+  function receiptBodyHtml(r) {
+    var h = '<div class="rbody">';
+    if (!r.items.length) h += '<div class="note">Račun nema unesenih stavki.</div>';
+    r.items.forEach(function (i) {
+      var meta = catName(i.c);
+      if (i.q != null && i.u != null && i.q !== 1) meta += " · " + String(i.q).replace(".", ",") + " × " + fmt(i.u);
+      h += '<div class="line">' + icon(i.c) + '<div class="t">' + esc(i.d) + "<small>" + esc(meta) + "</small></div>" +
+        '<div class="num' + sign(i.t) + '">' + (i.t == null ? "–" : fmt(i.t)) + "</div></div>";
+    });
+    if (r.total != null && Math.abs(r.total - r.sum) > 0.05 && r.items.length)
+      h += '<div class="note">Zbroj stavki: ' + money(r.sum, r.date) + " · ukupno na računu: " + money(r.total, r.date) + "</div>";
+    if (r.excel) h += '<div class="note">Mjesečni iznos uvezen iz Excela, nije stvarni račun.</div>';
+    return h + "</div>";
+  }
+
+  // Lista po mjesecu se iscrtava tek kad se mjesec otvori, u porcijama po PAGE redaka.
+  var openLists = new WeakMap();
+  function monthEntries(key) {
+    if (state.q) return (lastResults[key] || []).slice();
+    var m = months[key];
+    if (state.mode === "r") return m.receipts.slice();
+    var all = [];
+    m.receipts.forEach(function (r) { r.items.forEach(function (i) { all.push(i); }); });
+    return all;
+  }
+  function sorted(list) {
+    // Podaci stižu od najnovijeg prema najstarijem.
+    return state.desc ? list : list.slice().reverse();
+  }
+  function appendPage(body) {
+    var st = openLists.get(body);
+    var html = "";
+    var end = Math.min(st.shown + PAGE, st.list.length);
+    for (var n = st.shown; n < end; n++) html += st.isItem ? itemRowHtml(st.list[n]) : receiptRowHtml(st.list[n]);
+    st.shown = end;
+    var old = body.querySelector(":scope > .more");
+    if (old) old.remove();
+    body.insertAdjacentHTML("beforeend", html);
+    if (st.shown < st.list.length)
+      body.insertAdjacentHTML("beforeend", '<button type="button" class="more" data-act="more">Prikaži još (' + (st.list.length - st.shown) + ")</button>");
+  }
+  function openMonth(btn) {
+    var body = btn.nextElementSibling;
+    openLists.set(body, { list: sorted(monthEntries(btn.dataset.m)), shown: 0, isItem: !!state.q || state.mode === "i" });
+    body.innerHTML = "";
+    btn.setAttribute("aria-expanded", "true");
+    appendPage(body);
+  }
+  function closeMonth(btn) {
+    btn.nextElementSibling.innerHTML = "";
+    btn.setAttribute("aria-expanded", "false");
+  }
+
+  function renderYear() {
+    var keys = Object.keys(months).filter(function (k) { return k.slice(0, 4) === state.year; }).sort();
+    if (state.desc) keys.reverse();
+    var sum = 0, recs = 0, its = 0;
+    keys.forEach(function (k) { sum += months[k].sum; recs += months[k].receipts.length; its += months[k].items; });
+    summary.innerHTML = "<strong>" + yearName(state.year) + "</strong>: " + plRac(recs) + " · " + plSt(its) + " · <strong class=\"num\">" + fmt(sum) + " " + cur(state.year + "-01-01") + "</strong>";
+    main.innerHTML = keys.map(function (k) {
+      var m = months[k];
+      return monthRow(k, plRac(m.receipts.length) + " · " + plSt(m.items), fmt(m.sum) + " " + cur(k + "-01"), false);
+    }).join("");
+  }
+
+  var searchIndex = null;
+  var lastResults = {};
+  function buildIndex() {
+    searchIndex = [];
+    receipts.forEach(function (r) {
+      r.items.forEach(function (i) {
+        searchIndex.push({ i: i, h: norm([i.d, catName(i.c), i.t == null ? "" : fmt(i.t), dateHr(r.date), monthName(r.month)].join(" ")) });
+      });
+    });
+  }
+  function renderSearch() {
+    if (!searchIndex) buildIndex();
+    var terms = norm(state.q).split(/\s+/).filter(Boolean);
+    lastResults = {};
+    var count = 0, eur = 0, kn = 0, hasEur = false, hasKn = false;
+    searchIndex.forEach(function (e) {
+      for (var n = 0; n < terms.length; n++) if (e.h.indexOf(terms[n]) < 0) return;
+      var key = e.i.r.month;
+      (lastResults[key] || (lastResults[key] = [])).push(e.i);
+      count++;
+      if (cur(key) === "kn") { kn += e.i.t || 0; hasKn = true; } else { eur += e.i.t || 0; hasEur = true; }
+    });
+    summary.innerHTML = count
+      ? "Pronađeno: <strong>" + plSt(count) + "</strong> · <strong class=\"num\">" + esc(moneyPair(hasEur ? eur : null, hasKn ? kn : null)) + "</strong>"
+      : "";
+    var keys = Object.keys(lastResults).sort();
+    if (state.desc) keys.reverse();
+    if (!count) { main.innerHTML = '<div class="empty">Nema stavki za „' + esc(state.q) + '“.</div>'; return; }
+    main.innerHTML = keys.map(function (k, idx) {
+      var s = 0;
+      lastResults[k].forEach(function (i) { s += i.t || 0; });
+      return monthRow(k, plSt(lastResults[k].length), fmt(s) + " " + cur(k + "-01"), false);
+    }).join("");
+    var first = main.querySelector(".mrow");
+    if (first) openMonth(first);
+  }
+
+  function renderControls() {
+    yearsEl.innerHTML = years.map(function (y) {
+      return '<button type="button" class="chip" data-year="' + y + '" aria-pressed="' + (y === state.year) + '">' + yearName(y) + "</button>";
+    }).join("");
+    modeR.setAttribute("aria-pressed", state.mode === "r");
+    modeI.setAttribute("aria-pressed", state.mode === "i");
+    sortBtn.textContent = state.desc ? "Novije prvo" : "Starije prvo";
+    controls.hidden = !!state.q;
+    clearBtn.hidden = !qInput.value;
+  }
+  function render() {
+    renderControls();
+    if (state.q) renderSearch(); else renderYear();
+    measureHead();
+  }
+  function measureHead() {
+    document.documentElement.style.setProperty("--head", document.getElementById("head").offsetHeight + "px");
+  }
+
+  yearsEl.addEventListener("click", function (e) {
+    var b = e.target.closest("[data-year]");
+    if (b) { state.year = b.dataset.year; render(); b = yearsEl.querySelector('[aria-pressed="true"]'); if (b && b.scrollIntoView) b.scrollIntoView({ inline: "center", block: "nearest" }); }
+  });
+  modeR.addEventListener("click", function () { state.mode = "r"; render(); });
+  modeI.addEventListener("click", function () { state.mode = "i"; render(); });
+  sortBtn.addEventListener("click", function () { state.desc = !state.desc; render(); });
+
+  main.addEventListener("click", function (e) {
+    var b = e.target.closest("[data-act]");
+    if (!b) return;
+    if (b.dataset.act === "month") {
+      if (b.getAttribute("aria-expanded") === "true") closeMonth(b); else openMonth(b);
+    } else if (b.dataset.act === "more") {
+      appendPage(b.parentElement);
+    } else if (b.dataset.act === "rec") {
+      var next = b.nextElementSibling;
+      if (b.getAttribute("aria-expanded") === "true") {
+        if (next && next.classList.contains("rbody")) next.remove();
+        b.setAttribute("aria-expanded", "false");
+      } else {
+        b.insertAdjacentHTML("afterend", receiptBodyHtml(byId[b.dataset.id]));
+        b.setAttribute("aria-expanded", "true");
+      }
+    }
+  });
+
+  var timer = null;
+  function applyQuery() {
+    var v = qInput.value.trim();
+    state.q = v.length >= 2 ? v : "";
+    render();
+    window.scrollTo(0, 0);
+  }
+  qInput.addEventListener("input", function () {
+    clearBtn.hidden = !qInput.value;
+    clearTimeout(timer);
+    timer = setTimeout(applyQuery, 220);
+  });
+  qInput.addEventListener("search", function () { clearTimeout(timer); applyQuery(); });
+  clearBtn.addEventListener("click", function () {
+    qInput.value = "";
+    clearTimeout(timer);
+    applyQuery();
+    qInput.focus();
+  });
+  window.addEventListener("resize", measureHead);
+
+  document.getElementById("stamp").textContent = "Izvoz " + dateHr(D.generated) + " " + D.generated.slice(11);
+  document.title = "Računi · izvoz " + dateHr(D.generated);
+  render();
+})();
+</script>
+</body>
+</html>
+"""
+
+_mobile_export_lock = threading.Lock()
+
+
+def export_receipts_html(db_path: str, out_path: str) -> tuple[int, int]:
+    """Zapiši sve račune i stavke u jednu samostalnu HTML datoteku.
+
+    Zapisuje preko privremene datoteke i os.replace, da OneDrive nikad ne
+    sinkronizira napola zapisanu datoteku. Roditeljski folder se namjerno ne
+    stvara: ako ne postoji (npr. OneDrive nije montiran), to je greška.
+    Vraća (broj_računa, broj_stavki).
+    """
+    category_index = {name: i for i, name in enumerate(CATEGORY_NAMES)}
+    conn = get_db_connection(db_path)
+    try:
+        items_by_receipt: Dict[int, list] = {}
+        for row in conn.execute(
+            "SELECT receipt_id, description, category, quantity, unit_price, total_price "
+            "FROM receipt_items ORDER BY receipt_id, position, id"
+        ):
+            items_by_receipt.setdefault(row["receipt_id"], []).append([
+                row["description"],
+                category_index.get(row["category"], -1),
+                row["quantity"],
+                row["unit_price"],
+                row["total_price"],
+            ])
+        receipts = []
+        for row in conn.execute(
+            "SELECT id, date, time, total, image_path, warranty FROM receipts"
+        ):
+            parsed = None
+            for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d.%m.%y"):
+                try:
+                    parsed = datetime.strptime(row["date"] or "", fmt)
+                    break
+                except ValueError:
+                    continue
+            receipts.append([
+                row["id"],
+                parsed.strftime("%Y-%m-%d") if parsed else "0000-00-00",
+                row["time"],
+                row["total"],
+                1 if (row["image_path"] or "").startswith("excel://") else 0,
+                1 if row["warranty"] else 0,
+                items_by_receipt.get(row["id"], []),
+            ])
+    finally:
+        conn.close()
+    receipts.sort(key=lambda r: (r[1], r[2] or "", r[0]), reverse=True)
+
+    data = {
+        "generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "cats": CATEGORY_NAMES,
+        "icons": [CATEGORY_ICONS.get(name, "") for name in CATEGORY_NAMES],
+        "r": receipts,
+    }
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+    html = MOBILE_EXPORT_TEMPLATE.replace("__DATA__", payload)
+
+    temp_path = f"{out_path}.{uuid4().hex}.tmp"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as handle:
+            handle.write(html)
+        os.replace(temp_path, out_path)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+    return len(receipts), sum(len(r[6]) for r in receipts)
+
+
+def _mobile_export_path() -> str:
+    return os.path.join(MOBILE_EXPORT_DIR, MOBILE_EXPORT_FILENAME)
+
+
+def _refresh_mobile_export(db_path: str) -> Optional[str]:
+    """Osvježi izvoz ako je MOBILE_EXPORT_DIR zadan. Vraća opis greške ili None.
+    Nikad ne baca iznimku: pri učitavanju je račun u tom trenutku već spremljen
+    i greška izvoza to ne smije prikazati kao neuspjeh spremanja."""
+    if not MOBILE_EXPORT_DIR:
+        return None
+    try:
+        with _mobile_export_lock:
+            receipt_count, item_count = export_receipts_html(db_path, _mobile_export_path())
+    except Exception as exc:
+        log_progress(f"Izvoz za mobitel nije uspio ({_mobile_export_path()}): {exc}")
+        return str(exc)
+    log_progress(f"Izvoz za mobitel osvježen: {receipt_count} računa, {item_count} stavki.")
+    return None
 
 
 def build_receipt_data(image_path: str, language: str, image_hash: Optional[str] = None) -> ReceiptData:

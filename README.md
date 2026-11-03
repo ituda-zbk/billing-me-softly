@@ -68,6 +68,7 @@ Settings come from environment variables or from `~/BillingMeSoftly/.env` (real 
 | `GEMINI_MODEL` | `gemini-3.5-flash` | Model used for OCR |
 | `BILLING_DATA_DIR` | `~/BillingMeSoftly` | Where `receipts.db` and `uploads/` are stored |
 | `ONEDRIVE_IMPORT_DIR` | *(empty)* | Default folder for the bulk-import form |
+| `MOBILE_EXPORT_DIR` | *set in `config.py`* | Existing folder for `Racuni_izvoz.html`, a self-contained, phone-friendly export of all receipts. Refreshed after each upload or folder import is reviewed and by the **Izvoz** button (empty = off). Change the default in `config.py` for your machine |
 | `GEMINI_IMAGES_PER_REQUEST` | `5` | Images sent per Gemini request |
 | `GEMINI_REQUESTS_PER_MINUTE` | `2` | Client-side rate limit |
 | `MAX_UPLOAD_FILES` | `100` | Maximum files per upload |

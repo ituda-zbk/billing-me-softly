@@ -47,3 +47,9 @@ GEMINI_IMAGES_PER_REQUEST = int(os.environ.get("GEMINI_IMAGES_PER_REQUEST", "5")
 
 # Lokacija lokalno syncanog OneDrive foldera za uvoz računa
 ONEDRIVE_IMPORT_DIR = os.environ.get("ONEDRIVE_IMPORT_DIR", "")
+
+# HTML izvoz svih računa za čitanje na mobitelu: odredišni folder (mora postojati)
+# i naziv datoteke. Prazan folder isključuje izvoz. Osvježava se nakon učitavanja
+# računa i na gumb "Izvoz" u zaglavlju dashboarda.
+MOBILE_EXPORT_DIR = os.environ.get("MOBILE_EXPORT_DIR", "")
+MOBILE_EXPORT_FILENAME = "Racuni.html"
