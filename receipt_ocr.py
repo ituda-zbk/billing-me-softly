@@ -4223,11 +4223,6 @@ DETAIL_TEMPLATE = (
         color: var(--ink-soft);
       }
 
-      #items-sum-label {
-        font-weight: 600;
-        color: var(--ink);
-        margin-left: 0.25rem;
-      }
 
       .rotate-group {
         margin-top: 0.75rem;
@@ -4316,7 +4311,7 @@ DETAIL_TEMPLATE = (
         #items-table .cat-select select { flex: 1 1 auto; min-width: 0; }
         #items-table td.c-del .button { width: 100%; min-height: 36px; }
 
-        #items-sum-wrapper { display: none; }
+        #items-sum-wrapper .sum-badge { display: flex; width: 100%; justify-content: center; }
 
         .actions {
           position: sticky;
@@ -4331,7 +4326,6 @@ DETAIL_TEMPLATE = (
           border-top: 1px solid var(--border);
           box-shadow: 0 -6px 14px rgba(28, 38, 32, 0.08);
         }
-        .actions .sum-badge { grid-column: 1 / -1; justify-content: center; }
         .actions .button { width: 100%; }
         .actions .button-primary { transform: none; background: var(--stamp); color: var(--paper-card); }
         .actions .js-back { display: none; }
@@ -4602,12 +4596,10 @@ DETAIL_TEMPLATE = (
             </table>
 
             <div id="items-sum-wrapper">
-              <span>Automatski zbroj stavki:</span>
-              <span id="items-sum-label">0,00</span> €
+              <span class="sum-badge" id="sum-badge" aria-live="polite"></span>
             </div>
 
             <div class="actions">
-              <span class="sum-badge" id="sum-badge" aria-live="polite"></span>
               <button class="button button-secondary" type="button" id="add-item">Dodaj stavku</button>
               <button class="button button-primary" type="submit">Spremi promjene</button>
               {% if is_new %}
@@ -4666,12 +4658,7 @@ DETAIL_TEMPLATE = (
             }
           });
 
-          const label = document.getElementById('items-sum-label');
-          if (label) {
-            label.textContent = formatEuro(sum);
-          }
-
-          // Značka "zbroj stavki vs. ukupno" (na mobitelu u traci na dnu)
+          // Značka "zbroj stavki vs. ukupno" ispod stavki (#items-sum-wrapper)
           const badge = document.getElementById('sum-badge');
           if (badge) {
             const totalInput = document.querySelector('input[name="total"]');
