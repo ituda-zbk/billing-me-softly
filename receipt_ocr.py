@@ -1810,14 +1810,310 @@ def _start_batch_or_redirect(
     return redirect(url_for("upload_batch_status", batch_id=batch_id))
 
 
+# --- Mrežno mjesto za uvoz ("Učitaj slike računa iz mrežnog mjesta"): postavke + OneDrive (Microsoft Graph) ---
+# Postavke se uređuju na /settings i vrijede za gumb "Učitaj slike računa iz
+# mrežnog mjesta" (/import_onedrive).
+#   mode "local":    folder na disku (Linux putanja ili Windows "C:\..." -> /mnt/c/...)
+#   mode "onedrive": mapa u OneDrive oblaku preko Microsoft Graph API-ja
+# Bez spremljenih postavki vrijedi ONEDRIVE_IMPORT_DIR iz .env (kao prije).
+NETWORK_SETTINGS_PATH = os.path.join(str(DATA_DIR), "network_import.json")
+ONEDRIVE_TOKEN_PATH = os.path.join(str(DATA_DIR), "onedrive_token.json")
+ONEDRIVE_SOURCE_PREFIX = "onedrive://"  # source_path uvezene datoteke iz oblaka: onedrive://<item id>
+ONEDRIVE_SCOPES = "Files.ReadWrite offline_access"
+GRAPH_ROOT = "https://graph.microsoft.com/v1.0"
+ONEDRIVE_TENANTS = {
+    "consumers": "Osobni Microsoft račun",
+    "organizations": "Poslovni ili školski račun",
+    "common": "Oboje",
+}
+
+
+class OneDriveError(RuntimeError):
+    """Greška u radu s OneDrive oblakom; poruka je spremna za prikaz korisniku."""
+
+
+def _write_private_json(path: str, data: dict) -> None:
+    """Atomski zapis JSON-a s pravima 600 (postavke i token ne smiju biti čitljivi drugima)."""
+    temp_path = f"{path}.{uuid4().hex}.tmp"
+    fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=1, ensure_ascii=False)
+    os.replace(temp_path, path)
+
+
+def windows_to_wsl_path(value: str) -> str:
+    """'C:\\Users\\x' ili 'C:/Users/x' -> '/mnt/c/Users/x'; ostale putanje vraća nepromijenjene."""
+    text = (value or "").strip().strip('"')
+    match = re.match(r"^([A-Za-z]):(?:[\\/](.*))?$", text)
+    if not match:
+        return text
+    rest = (match.group(2) or "").replace("\\", "/").strip("/")
+    return f"/mnt/{match.group(1).lower()}" + (f"/{rest}" if rest else "")
+
+
+def load_network_settings() -> dict:
+    settings = {
+        "mode": "local",
+        "local_path": ONEDRIVE_IMPORT_DIR or "",
+        "onedrive": {"client_id": "", "tenant": "consumers", "folder_id": "", "folder_path": ""},
+    }
+    try:
+        with open(NETWORK_SETTINGS_PATH, encoding="utf-8") as handle:
+            stored = json.load(handle)
+    except (OSError, ValueError):
+        return settings
+    if isinstance(stored, dict):
+        if stored.get("mode") in ("local", "onedrive"):
+            settings["mode"] = stored["mode"]
+        if isinstance(stored.get("local_path"), str):
+            settings["local_path"] = stored["local_path"]
+        if isinstance(stored.get("onedrive"), dict):
+            for key in settings["onedrive"]:
+                if isinstance(stored["onedrive"].get(key), str):
+                    settings["onedrive"][key] = stored["onedrive"][key]
+    return settings
+
+
+def save_network_settings(settings: dict) -> None:
+    _write_private_json(NETWORK_SETTINGS_PATH, settings)
+
+
+_onedrive_lock = threading.Lock()
+_onedrive_access: Dict[str, Any] = {"token": None, "expires": 0.0}
+# Prijava u tijeku (device code flow) — samo jedna istovremeno, u memoriji.
+_onedrive_device_flow: Dict[str, Any] = {}
+
+
+def _onedrive_login_url(tenant: str, kind: str) -> str:
+    return f"https://login.microsoftonline.com/{tenant or 'consumers'}/oauth2/v2.0/{kind}"
+
+
+def _load_onedrive_token() -> dict:
+    try:
+        with open(ONEDRIVE_TOKEN_PATH, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def onedrive_is_connected() -> bool:
+    return bool(_load_onedrive_token().get("refresh_token"))
+
+
+def onedrive_account_name() -> str:
+    return _load_onedrive_token().get("account", "")
+
+
+def onedrive_disconnect() -> None:
+    with _onedrive_lock:
+        _onedrive_access.update(token=None, expires=0.0)
+        try:
+            os.remove(ONEDRIVE_TOKEN_PATH)
+        except OSError:
+            pass
+
+
+def onedrive_start_device_flow(client_id: str, tenant: str) -> dict:
+    """Prvi korak prijave (device code flow): Microsoft vraća kod koji korisnik
+    upisuje na microsoft.com/devicelogin. Radi bez redirect adrese, pa i kad je
+    aplikacija otvorena s mobitela preko LAN IP-a."""
+    if not client_id:
+        raise OneDriveError("Upiši Client ID (Application ID) iz Azure registracije aplikacije.")
+    try:
+        resp = requests.post(
+            _onedrive_login_url(tenant, "devicecode"),
+            data={"client_id": client_id, "scope": ONEDRIVE_SCOPES},
+            timeout=20,
+        )
+        data = resp.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise OneDriveError(f"Microsoft prijava nije dostupna: {exc}") from exc
+    if resp.status_code != 200 or "device_code" not in data:
+        raise OneDriveError(f"Prijava nije pokrenuta: {data.get('error_description') or data.get('error') or resp.status_code}")
+    return data
+
+
+def _store_onedrive_tokens(token_data: dict, account: Optional[str] = None) -> None:
+    stored = _load_onedrive_token()
+    if token_data.get("refresh_token"):
+        stored["refresh_token"] = token_data["refresh_token"]
+    if account is not None:
+        stored["account"] = account
+    _write_private_json(ONEDRIVE_TOKEN_PATH, stored)
+    _onedrive_access.update(
+        token=token_data.get("access_token"),
+        expires=time.time() + float(token_data.get("expires_in", 3600)) - 120,
+    )
+
+
+def onedrive_poll_device_flow(client_id: str, tenant: str, device_code: str) -> str:
+    """Jedan pokušaj dovršetka prijave. Vraća "pending", "ok" ili poruku greške."""
+    try:
+        resp = requests.post(
+            _onedrive_login_url(tenant, "token"),
+            data={
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                "client_id": client_id,
+                "device_code": device_code,
+            },
+            timeout=20,
+        )
+        data = resp.json()
+    except (requests.RequestException, ValueError) as exc:
+        return f"Microsoft prijava nije dostupna: {exc}"
+    if resp.status_code == 200 and data.get("access_token"):
+        with _onedrive_lock:
+            _store_onedrive_tokens(data)
+        try:
+            drive = onedrive_api("GET", "/me/drive")
+            owner = (drive.get("owner") or {}).get("user") or {}
+            with _onedrive_lock:
+                _store_onedrive_tokens({}, account=owner.get("displayName") or owner.get("email") or "")
+        except OneDriveError as exc:
+            log_progress(f"OneDrive: prijava uspjela, ali disk nije dohvaćen: {exc}")
+        return "ok"
+    error = data.get("error", "")
+    if error in ("authorization_pending", "slow_down"):
+        return "pending"
+    messages = {
+        "authorization_declined": "Prijava je odbijena.",
+        "expired_token": "Kod je istekao. Pokreni povezivanje ponovno.",
+        "bad_verification_code": "Neispravan kod. Pokreni povezivanje ponovno.",
+    }
+    return messages.get(error) or (data.get("error_description") or error or f"HTTP {resp.status_code}")
+
+
+def _onedrive_access_token() -> str:
+    """Važeći access token; po potrebi ga obnavlja refresh tokenom (Microsoft
+    pritom vraća i novi refresh token, koji se odmah sprema)."""
+    with _onedrive_lock:
+        if _onedrive_access["token"] and time.time() < _onedrive_access["expires"]:
+            return _onedrive_access["token"]
+        refresh_token = _load_onedrive_token().get("refresh_token")
+        if not refresh_token:
+            raise OneDriveError("OneDrive nije povezan. Poveži ga u Postavkama.")
+        cfg = load_network_settings()["onedrive"]
+        try:
+            resp = requests.post(
+                _onedrive_login_url(cfg["tenant"], "token"),
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": cfg["client_id"],
+                    "refresh_token": refresh_token,
+                    "scope": ONEDRIVE_SCOPES,
+                },
+                timeout=20,
+            )
+            data = resp.json()
+        except (requests.RequestException, ValueError) as exc:
+            raise OneDriveError(f"Microsoft prijava nije dostupna: {exc}") from exc
+        if resp.status_code != 200 or not data.get("access_token"):
+            raise OneDriveError(
+                "OneDrive prijava više ne vrijedi, poveži ga ponovno u Postavkama "
+                f"({data.get('error_description') or data.get('error') or resp.status_code})."
+            )
+        _store_onedrive_tokens(data)
+        return data["access_token"]
+
+
+def onedrive_api(method: str, path_or_url: str, params: Optional[dict] = None) -> dict:
+    url = path_or_url if path_or_url.startswith("https://") else GRAPH_ROOT + path_or_url
+    token = _onedrive_access_token()
+    try:
+        resp = requests.request(method, url, params=params, headers={"Authorization": f"Bearer {token}"}, timeout=30)
+    except requests.RequestException as exc:
+        raise OneDriveError(f"OneDrive nije dostupan: {exc}") from exc
+    if resp.status_code == 204:
+        return {}
+    try:
+        data = resp.json()
+    except ValueError:
+        data = {}
+    if resp.status_code >= 400:
+        message = (data.get("error") or {}).get("message") if isinstance(data.get("error"), dict) else None
+        raise OneDriveError(f"OneDrive greška {resp.status_code}: {message or resp.text[:200]}")
+    return data
+
+
+def _onedrive_children(item_id: Optional[str]) -> List[dict]:
+    path = f"/me/drive/items/{item_id}/children" if item_id else "/me/drive/root/children"
+    items: List[dict] = []
+    data = onedrive_api("GET", path, params={"$top": "200"})
+    while True:
+        items.extend(data.get("value", []))
+        next_link = data.get("@odata.nextLink")
+        if not next_link:
+            return items
+        data = onedrive_api("GET", next_link)
+
+
+def onedrive_folder_view(item_id: Optional[str]) -> dict:
+    """Mapa za preglednik u postavkama: njezin put, roditelj i podmape."""
+    if item_id:
+        current = onedrive_api("GET", f"/me/drive/items/{item_id}")
+    else:
+        current = onedrive_api("GET", "/me/drive/root")
+    parent_ref = current.get("parentReference") or {}
+    parent_path = (parent_ref.get("path") or "").split("root:", 1)[-1]
+    is_root = "root" in current
+    path = "/" if is_root else f"{parent_path}/{current.get('name', '')}".replace("//", "/")
+    folders = [
+        {"id": child["id"], "name": child.get("name", ""), "count": (child.get("folder") or {}).get("childCount", 0)}
+        for child in _onedrive_children(current.get("id") if not is_root else None)
+        if "folder" in child
+    ]
+    folders.sort(key=lambda f: f["name"].lower())
+    return {
+        "id": current.get("id", ""),
+        "path": path,
+        "parent_id": None if is_root else (parent_ref.get("id") or ""),
+        "folders": folders,
+    }
+
+
+def onedrive_list_images(folder_id: str) -> List[dict]:
+    images = [
+        child for child in _onedrive_children(folder_id)
+        if "file" in child and os.path.splitext(child.get("name", ""))[1].lower() in _ONEDRIVE_IMPORTABLE_EXTS
+    ]
+    images.sort(key=lambda child: child.get("name", "").lower())
+    return images
+
+
+def onedrive_download(item: dict, dest_path: str) -> None:
+    url = item.get("@microsoft.graph.downloadUrl")
+    if not url:  # downloadUrl se ne vraća uvijek u listi; dohvati stavku zasebno
+        url = onedrive_api("GET", f"/me/drive/items/{item['id']}").get("@microsoft.graph.downloadUrl")
+    if not url:
+        raise OneDriveError(f"Nema poveznice za preuzimanje: {item.get('name')}")
+    try:
+        with requests.get(url, stream=True, timeout=60) as resp:
+            resp.raise_for_status()
+            with open(dest_path, "wb") as handle:
+                for chunk in resp.iter_content(chunk_size=1 << 16):
+                    handle.write(chunk)
+    except requests.RequestException as exc:
+        raise OneDriveError(f"Preuzimanje nije uspjelo ({item.get('name')}): {exc}") from exc
+
+
 def _delete_onedrive_source(source_path: str) -> None:
-    """Obriši originalnu datoteku (source_path) iz OneDrive foldera, ako postoji.
+    """Obriši izvornik uvezenog računa: lokalnu datoteku, ili stavku u OneDrive
+    oblaku ("onedrive://<id>" -> Graph DELETE; u OneDriveu ide u koš za smeće).
 
     Koristi se i kad je uvezeni račun uspješno spremljen, i kad je odbačen —
     u oba slučaja ne želimo da se ista datoteka ponovno uveze (i reprocesira)
-    kod sljedećeg /import_onedrive. Za obične uploade source_path je prazan.
+    kod sljedećeg uvoza. Za obične uploade source_path je prazan.
     """
     if not source_path:
+        return
+    if source_path.startswith(ONEDRIVE_SOURCE_PREFIX):
+        item_id = source_path[len(ONEDRIVE_SOURCE_PREFIX):]
+        try:
+            onedrive_api("DELETE", f"/me/drive/items/{item_id}")
+            log_progress(f"Obrisan izvornik u OneDrive oblaku: {item_id}")
+        except OneDriveError as exc:
+            log_progress(f"Ne mogu obrisati izvornik u OneDrive oblaku '{item_id}': {exc}")
         return
     abs_source = os.path.abspath(source_path)
     try:
@@ -2248,13 +2544,65 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             upload_jobs, duplicate_notices, upload_lang, upload_model, "spremljeno"
         )
 
+    def _import_from_onedrive_cloud(network: dict):
+        """"Iz mrežnog mjesta" u OneDrive načinu: preuzmi slike iz odabrane mape u
+        oblaku u uploads/ i pokreni isti batch/review tok kao lokalni uvoz.
+        source_path svake slike je "onedrive://<id>", pa spremanje ili odbacivanje
+        računa briše izvornik u oblaku (_delete_onedrive_source)."""
+        folder_id = network["onedrive"].get("folder_id")
+        if not folder_id:
+            return redirect(url_for("index", error="OneDrive mapa nije odabrana. Odaberi je u Postavkama."))
+        try:
+            images = onedrive_list_images(folder_id)
+        except OneDriveError as exc:
+            return redirect(url_for("index", error=str(exc)))
+        if not images:
+            folder_path = network["onedrive"].get("folder_path") or ""
+            return redirect(url_for("index", error=f"U OneDrive mapi {folder_path} nema slika računa."))
+
+        os.makedirs(UPLOAD_DIR, exist_ok=True)
+        upload_jobs: List[tuple[str, Optional[str], Optional[str]]] = []
+        duplicate_notices: List[dict] = []
+        for item in images[:MAX_UPLOAD_FILES]:
+            original_name = secure_filename(item.get("name", "")) or "receipt.jpg"
+            name, ext = os.path.splitext(original_name)
+            unique_suffix = f"{int(datetime.now().timestamp() * 1000)}_{uuid4().hex[:6]}"
+            temp_path = os.path.join(UPLOAD_DIR, f"{name}_{unique_suffix}{ext or '.jpg'}")
+            try:
+                onedrive_download(item, temp_path)
+            except OneDriveError as exc:
+                log_progress(str(exc))
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+                continue
+            source_ref = ONEDRIVE_SOURCE_PREFIX + item["id"]
+            file_hash = _sha256_of_file(temp_path)
+            existing = find_receipt_by_hash(file_hash, db_path)
+            if existing:
+                os.remove(temp_path)
+                duplicate_notices.append(
+                    {"name": original_name, "receipt_id": existing["id"], "date": existing["date"], "total": existing["total"]}
+                )
+                _delete_onedrive_source(source_ref)
+                continue
+            upload_jobs.append((temp_path, source_ref, file_hash))
+        if not upload_jobs and not duplicate_notices:
+            return redirect(url_for("index", error="Nijednu sliku iz OneDrive mape nije bilo moguće preuzeti."))
+        return _start_batch_or_redirect(
+            upload_jobs, duplicate_notices, default_lang, default_model, "preuzeto"
+        )
+
     @app.route("/import_onedrive", methods=["POST"])
     def import_onedrive() -> str:
         """
-        Uvezi slike računa iz lokalno syncanog OneDrive foldera
-        i pripremi ih za review, kao da su upload-ane kroz formu.
+        "Iz mrežnog mjesta": uvezi slike računa s mjesta podešenog u Postavkama
+        (lokalni folder ili OneDrive oblak) i pripremi ih za review, kao da su
+        upload-ane kroz formu.
         """
-        source_dir = (request.form.get("onedrive_path") or ONEDRIVE_IMPORT_DIR or "").strip()
+        network = load_network_settings()
+        if network["mode"] == "onedrive":
+            return _import_from_onedrive_cloud(network)
+        source_dir = windows_to_wsl_path(network["local_path"] or ONEDRIVE_IMPORT_DIR or "")
         upload_lang = default_lang
         upload_model = default_model
 
@@ -2262,7 +2610,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             return redirect(
                 url_for(
                     "index",
-                    error="Mrežno mjesto nije postavljeno (ONEDRIVE_IMPORT_DIR u .env).",
+                    error="Mrežno mjesto nije postavljeno. Postavi ga u Postavkama.",
                 )
             )
 
@@ -2338,6 +2686,125 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         return _start_batch_or_redirect(
             upload_jobs, duplicate_notices, upload_lang, upload_model, "kopirano"
         )
+
+    # --- Postavke mrežnog mjesta (/settings) ---
+    def _settings_redirect(notice: str = "", error: str = "", **extra):
+        args = {key: value for key, value in (("notice", notice), ("error", error)) if value}
+        args.update(extra)
+        return redirect(url_for("settings_page", **args))
+
+    @app.route("/settings", methods=["GET"])
+    def settings_page() -> str:
+        network = load_network_settings()
+        local_path = windows_to_wsl_path(network["local_path"])
+        connected = onedrive_is_connected()
+        browser = None
+        browser_error = None
+        if connected and request.args.get("browse") is not None:
+            try:
+                browser = onedrive_folder_view(request.args.get("browse") or None)
+            except OneDriveError as exc:
+                browser_error = str(exc)
+        flow = _onedrive_device_flow if request.args.get("flow") else None
+        return render_template_string(
+            SETTINGS_TEMPLATE,
+            network=network,
+            local_path=local_path,
+            local_ok=bool(local_path) and os.path.isdir(local_path),
+            connected=connected,
+            account=onedrive_account_name(),
+            browser=browser,
+            browser_error=browser_error,
+            flow=flow,
+            tenants=ONEDRIVE_TENANTS,
+            notice_message=request.args.get("notice"),
+            error_message=request.args.get("error"),
+        )
+
+    @app.route("/settings/local", methods=["POST"])
+    def settings_save_local():
+        raw = (request.form.get("local_path") or "").strip()
+        path = windows_to_wsl_path(raw)
+        if not path:
+            return _settings_redirect(error="Upiši putanju do foldera.")
+        if not os.path.isdir(path):
+            return _settings_redirect(error=f"Folder ne postoji ili nije dostupan: {path}")
+        network = load_network_settings()
+        network["local_path"] = path
+        network["mode"] = "local"
+        save_network_settings(network)
+        return _settings_redirect(notice=f"Mrežno mjesto: folder {path}")
+
+    @app.route("/settings/onedrive/client", methods=["POST"])
+    def settings_save_onedrive_client():
+        network = load_network_settings()
+        client_id = (request.form.get("client_id") or "").strip()
+        tenant = request.form.get("tenant") or "consumers"
+        if tenant not in ONEDRIVE_TENANTS:
+            tenant = "consumers"
+        if not re.fullmatch(r"[0-9a-fA-F-]{36}", client_id):
+            return _settings_redirect(error="Client ID mora biti GUID iz Azure registracije (36 znakova).")
+        changed = client_id != network["onedrive"]["client_id"] or tenant != network["onedrive"]["tenant"]
+        network["onedrive"].update(client_id=client_id, tenant=tenant)
+        save_network_settings(network)
+        if changed and onedrive_is_connected():
+            onedrive_disconnect()  # token pripada staroj registraciji
+        return _settings_redirect(notice="OneDrive aplikacija spremljena. Sad je poveži s računom.")
+
+    @app.route("/settings/onedrive/connect", methods=["POST"])
+    def settings_onedrive_connect():
+        cfg = load_network_settings()["onedrive"]
+        try:
+            flow = onedrive_start_device_flow(cfg["client_id"], cfg["tenant"])
+        except OneDriveError as exc:
+            return _settings_redirect(error=str(exc))
+        _onedrive_device_flow.clear()
+        _onedrive_device_flow.update(
+            device_code=flow["device_code"],
+            user_code=flow.get("user_code", ""),
+            verification_uri=flow.get("verification_uri", "https://microsoft.com/devicelogin"),
+            interval=int(flow.get("interval", 5)),
+            expires_at=time.time() + int(flow.get("expires_in", 900)),
+        )
+        return _settings_redirect(flow=1)
+
+    @app.route("/settings/onedrive/poll", methods=["POST"])
+    def settings_onedrive_poll() -> Response:
+        if not _onedrive_device_flow.get("device_code"):
+            return jsonify(status="error", message="Povezivanje nije pokrenuto.")
+        if time.time() > _onedrive_device_flow.get("expires_at", 0):
+            _onedrive_device_flow.clear()
+            return jsonify(status="error", message="Kod je istekao. Pokreni povezivanje ponovno.")
+        cfg = load_network_settings()["onedrive"]
+        result = onedrive_poll_device_flow(cfg["client_id"], cfg["tenant"], _onedrive_device_flow["device_code"])
+        if result == "pending":
+            return jsonify(status="pending")
+        _onedrive_device_flow.clear()
+        if result == "ok":
+            return jsonify(status="ok")
+        return jsonify(status="error", message=result)
+
+    @app.route("/settings/onedrive/folder", methods=["POST"])
+    def settings_onedrive_folder():
+        folder_id = request.form.get("folder_id") or ""
+        try:
+            view = onedrive_folder_view(folder_id or None)
+        except OneDriveError as exc:
+            return _settings_redirect(error=str(exc))
+        network = load_network_settings()
+        network["onedrive"].update(folder_id=view["id"], folder_path=view["path"])
+        network["mode"] = "onedrive"
+        save_network_settings(network)
+        return _settings_redirect(notice=f"Mrežno mjesto: OneDrive mapa {view['path']}")
+
+    @app.route("/settings/onedrive/disconnect", methods=["POST"])
+    def settings_onedrive_disconnect():
+        onedrive_disconnect()
+        network = load_network_settings()
+        if network["mode"] == "onedrive":
+            network["mode"] = "local"
+            save_network_settings(network)
+        return _settings_redirect(notice="OneDrive je odspojen; uvoz koristi folder na disku.")
 
     @app.route("/batch/<batch_id>", methods=["GET"])
     def upload_batch_status(batch_id: str) -> str:
@@ -4013,6 +4480,10 @@ INDEX_TEMPLATE = (
         <form method="post" action="{{ url_for('export_mobile') }}" style="margin:0;">
           <button class="button button-onbar" type="submit" title="Osvježi HTML izvoz svih računa za čitanje na mobitelu">Izvoz</button>
         </form>
+        <a class="button button-onbar" href="{{ url_for('settings_page') }}" title="Postavke mrežnog mjesta za uvoz">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+          Postavke
+        </a>
       </div>
     </div>
     <div class="page">
@@ -4030,7 +4501,7 @@ INDEX_TEMPLATE = (
         <pre style="max-height:200px; overflow:auto;">{% for line in progress %}{{ line }}&#10;{% endfor %}</pre>
       </div>
     {% endif %}
-    {# Načini učitavanja. Mobitel: kamera, galerija, mrežno mjesto.
+    {# Načini učitavanja. Mobitel: kamera, galerija, mrežno mjesto + ručni unos.
        PC: slika računa, ručni unos, mrežno mjesto. Odabir datoteka odmah šalje formu
        (js-autosubmit); mrežno mjesto koristi ONEDRIVE_IMPORT_DIR iz konfiguracije. #}
     {% set image_accept = "image/*,.heic,.heif,.tif,.tiff" %}
@@ -4057,6 +4528,10 @@ INDEX_TEMPLATE = (
           </button>
         </form>
       </div>
+      <form action="{{ url_for('upload_receipt') }}" method="post" class="capture-manual">
+        <input type="hidden" name="manual" value="on" />
+        <button class="button button-secondary" type="submit">Ručni unos računa</button>
+      </form>
     </div>
     <div class="panel-form only-desktop import-actions">
       <form action="{{ url_for('upload_receipt') }}" method="post" enctype="multipart/form-data" class="js-autosubmit">
@@ -5153,6 +5628,225 @@ CATEGORY_ITEMS_TEMPLATE = (
           Ili si stvarno štedljiv, ili filteri lažu.
         </p>
       {% endif %}
+    </div>
+  </body>
+</html>
+"""
+)
+
+
+# Postavke mrežnog mjesta za uvoz ("Iz mrežnog mjesta"): folder na disku ili
+# OneDrive oblak (Microsoft Graph, device code prijava). Vidi /settings rute.
+SETTINGS_TEMPLATE = (
+    """
+<!DOCTYPE html>
+<html lang="hr">
+  <head>
+    <meta charset="utf-8" />
+    <title>Postavke &mdash; Billing me softly</title>"""
+    + FONT_LINKS
+    + ICON_LINKS
+    + MOBILE_HEAD
+    + """
+    <style>"""
+    + BASE_STYLE
+    + """
+      .settings-card.is-active { border-left: 4px solid var(--stamp); }
+      .page .alert, .settings-card .small-text { overflow-wrap: anywhere; }
+      button.button:disabled { opacity: 0.45; cursor: not-allowed; }
+      .settings-card .active-pill { color: var(--stamp); border-color: var(--stamp); }
+      .settings-card form { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: flex-end; margin-top: 0.6rem; }
+      .settings-card form label { flex: 1 1 18rem; }
+      .settings-card input[type="text"] { width: 100%; }
+      .settings-step { margin-top: 1rem; padding-top: 0.8rem; border-top: 1px dashed var(--border); }
+      .settings-step h3 { margin: 0 0 0.3rem; font-size: 0.9rem; }
+      .status-ok { color: var(--success); }
+      .status-bad { color: var(--stamp-dark); }
+      .device-code {
+        display: inline-block;
+        margin: 0.5rem 0;
+        padding: 0.5rem 0.9rem;
+        border: 2px dashed var(--stamp);
+        font-family: var(--font-display);
+        font-size: 1.5rem;
+        font-weight: 700;
+        letter-spacing: 0.15em;
+        user-select: all;
+      }
+      .folder-list { list-style: none; margin: 0.6rem 0; padding: 0; border: 1px solid var(--border); border-radius: 4px; }
+      .folder-list li + li { border-top: 1px solid var(--border); }
+      .folder-list a { display: flex; justify-content: space-between; padding: 0.6rem 0.8rem; color: inherit; text-decoration: none; }
+      .folder-list a:hover, .folder-list a:active { background: var(--ledger-stripe-hover); }
+      details.howto { margin-top: 0.6rem; font-size: 0.85rem; }
+      details.howto summary { cursor: pointer; color: var(--ink-soft); }
+      details.howto ol { padding-left: 1.2rem; line-height: 1.5; }
+    </style>
+  </head>
+  <body>
+    <div class="topbar">
+      <div class="topbar-brand">
+        <img class="topbar-logo" src="{{ url_for('app_icon') }}" alt="" width="46" height="46" />
+        <div>
+        <div class="topbar-title">Billing me softly</div>
+        <div class="topbar-subtitle">Postavke</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <a class="button button-onbar" href="{{ url_for('index') }}">Natrag</a>
+      </div>
+    </div>
+
+    <div class="page">
+      <h1>Mrežno mjesto za uvoz</h1>
+      <p class="small-text">
+        Odakle gumb <strong>Učitaj slike računa iz mrežnog mjesta</strong> uzima slike.
+        Uvezena slika se nakon spremanja ili odbacivanja računa briše s izvora.
+      </p>
+      {% if error_message %}<div class="alert alert-error">{{ error_message }}</div>{% endif %}
+      {% if notice_message %}<div class="alert alert-success">{{ notice_message }}</div>{% endif %}
+
+      <div class="alert alert-info">
+        Trenutno:
+        {% if network.mode == 'onedrive' %}
+          <strong>OneDrive oblak</strong> &mdash; {{ network.onedrive.folder_path or 'mapa nije odabrana' }}
+        {% else %}
+          <strong>folder na disku</strong> &mdash; {{ local_path or 'nije postavljen' }}
+        {% endif %}
+      </div>
+
+      {# --- A: folder na disku --- #}
+      <div class="card settings-card {{ 'is-active' if network.mode == 'local' else '' }}">
+        <div class="card-header">
+          <h2>Folder na disku</h2>
+          {% if network.mode == 'local' %}<span class="warranty-pill active-pill">Aktivno</span>{% endif %}
+        </div>
+        <p class="small-text">
+          Linux putanja (<code>/mnt/c/...</code>) ili Windows putanja
+          (<code>C:\\Users\\...</code>, pretvara se u <code>/mnt/c/...</code>).
+          Može biti i lokalno sinkronizirana OneDrive mapa.
+        </p>
+        <form method="post" action="{{ url_for('settings_save_local') }}">
+          <label>Putanja do foldera
+            <input type="text" name="local_path" value="{{ network.local_path }}"
+                   placeholder="C:\\Users\\ime\\OneDrive\\Racuni" autocomplete="off" />
+          </label>
+          <button class="button button-primary" type="submit">Spremi i koristi folder</button>
+        </form>
+        {% if local_path %}
+          <p class="small-text {{ 'status-ok' if local_ok else 'status-bad' }}" style="margin-bottom:0;">
+            {{ local_path }} &mdash; {{ 'folder je dostupan' if local_ok else 'folder nije dostupan' }}
+          </p>
+        {% endif %}
+      </div>
+
+      {# --- B: OneDrive oblak --- #}
+      <div class="card settings-card {{ 'is-active' if network.mode == 'onedrive' else '' }}">
+        <div class="card-header">
+          <h2>OneDrive oblak</h2>
+          {% if network.mode == 'onedrive' %}<span class="warranty-pill active-pill">Aktivno</span>{% endif %}
+        </div>
+        <p class="small-text">
+          Slike se preuzimaju izravno iz OneDrive oblaka (Microsoft Graph), bez OneDrive
+          klijenta na računalu.
+        </p>
+
+        <div class="settings-step">
+          <h3>1. Aplikacija (Azure registracija)</h3>
+          <form method="post" action="{{ url_for('settings_save_onedrive_client') }}">
+            <label>Client ID (Application ID)
+              <input type="text" name="client_id" value="{{ network.onedrive.client_id }}"
+                     placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autocomplete="off" spellcheck="false" />
+            </label>
+            <label style="flex: 0 1 14rem;">Vrsta računa
+              <select name="tenant">
+                {% for key, label in tenants.items() %}
+                  <option value="{{ key }}" {% if network.onedrive.tenant == key %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <button class="button button-secondary" type="submit">Spremi</button>
+          </form>
+          <details class="howto">
+            <summary>Kako dobiti Client ID?</summary>
+            <ol>
+              <li>Otvori <a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noopener">Microsoft Entra &rarr; App registrations</a> i odaberi <em>New registration</em>.</li>
+              <li>Ime npr. <em>Billing me softly</em>; <em>Supported account types</em>: za osobni OneDrive odaberi opciju koja uključuje <em>personal Microsoft accounts</em>. Redirect URI ostavi prazan.</li>
+              <li>U <em>Authentication</em> uključi <em>Allow public client flows</em> = <strong>Yes</strong> i spremi.</li>
+              <li>U <em>API permissions</em> dodaj <em>Microsoft Graph &rarr; Delegated</em>: <code>Files.ReadWrite</code> i <code>offline_access</code>.</li>
+              <li>Kopiraj <em>Application (client) ID</em> s pregleda aplikacije ovdje.</li>
+            </ol>
+          </details>
+        </div>
+
+        <div class="settings-step">
+          <h3>2. Prijava</h3>
+          {% if connected %}
+            <p class="small-text status-ok">Povezano{% if account %} kao <strong>{{ account }}</strong>{% endif %}.</p>
+            <form method="post" action="{{ url_for('settings_onedrive_disconnect') }}">
+              <button class="button button-secondary" type="submit"
+                      onclick="return confirm('Odspojiti OneDrive? Spremljena prijava bit će obrisana.');">Odspoji</button>
+            </form>
+          {% elif flow %}
+            <p>Otvori <a href="{{ flow.verification_uri }}" target="_blank" rel="noopener"><strong>{{ flow.verification_uri }}</strong></a>
+               (na bilo kojem uređaju), upiši kod i prijavi se Microsoft računom:</p>
+            <div class="device-code">{{ flow.user_code }}</div>
+            <p class="small-text" id="flow-status">Čekam prijavu&hellip;</p>
+            <script>
+              (function () {
+                var statusEl = document.getElementById('flow-status');
+                function poll() {
+                  fetch('{{ url_for('settings_onedrive_poll') }}', { method: 'POST' })
+                    .then(function (r) { return r.json(); })
+                    .then(function (data) {
+                      if (data.status === 'pending') { setTimeout(poll, {{ (flow.interval or 5) * 1000 }}); return; }
+                      if (data.status === 'ok') {
+                        window.location.href = '{{ url_for('settings_page', notice='OneDrive je povezan. Odaberi mapu.', browse='') }}';
+                        return;
+                      }
+                      statusEl.textContent = data.message || 'Prijava nije uspjela.';
+                      statusEl.className = 'small-text status-bad';
+                    })
+                    .catch(function () { setTimeout(poll, {{ (flow.interval or 5) * 1000 }}); });
+                }
+                setTimeout(poll, {{ (flow.interval or 5) * 1000 }});
+              })();
+            </script>
+          {% else %}
+            <form method="post" action="{{ url_for('settings_onedrive_connect') }}">
+              <button class="button button-primary" type="submit" {% if not network.onedrive.client_id %}disabled{% endif %}>Poveži OneDrive</button>
+            </form>
+            {% if not network.onedrive.client_id %}<p class="small-text">Prvo spremi Client ID (korak 1).</p>{% endif %}
+          {% endif %}
+        </div>
+
+        {% if connected %}
+        <div class="settings-step">
+          <h3>3. Mapa s računima</h3>
+          <p class="small-text">Odabrano: <strong>{{ network.onedrive.folder_path or 'ništa' }}</strong></p>
+          {% if browser_error %}
+            <div class="alert alert-error">{{ browser_error }}</div>
+          {% elif browser %}
+            <p class="small-text">Pregled: <strong>{{ browser.path }}</strong></p>
+            <ul class="folder-list">
+              {% if browser.parent_id is not none %}
+                <li><a href="{{ url_for('settings_page', browse=browser.parent_id) }}"><span>&uarr; Natrag gore</span></a></li>
+              {% endif %}
+              {% for folder in browser.folders %}
+                <li><a href="{{ url_for('settings_page', browse=folder.id) }}"><span>&#128193; {{ folder.name }}</span><span class="small-text">{{ folder.count }}</span></a></li>
+              {% else %}
+                <li><span class="small-text" style="display:block; padding:0.6rem 0.8rem;">Nema podmapa.</span></li>
+              {% endfor %}
+            </ul>
+            <form method="post" action="{{ url_for('settings_onedrive_folder') }}">
+              <input type="hidden" name="folder_id" value="{{ browser.id }}" />
+              <button class="button button-primary" type="submit">Koristi mapu {{ browser.path }}</button>
+            </form>
+          {% else %}
+            <a class="button button-secondary" href="{{ url_for('settings_page', browse=network.onedrive.folder_id) }}">Odaberi mapu</a>
+          {% endif %}
+        </div>
+        {% endif %}
+      </div>
     </div>
   </body>
 </html>
