@@ -4054,7 +4054,7 @@ INDEX_TEMPLATE = (
       <label>Pretraži stavke:
         <input type="text" name="item_search" value="{{ filters.item_search or '' }}" placeholder="npr. šunka, mlijeko..." />
       </label>
-      <label>Garancija:
+      <label>Jamstvo:
         <select name="warranty_filter">
           <option value="" {% if not filters.warranty %}selected{% endif %}>Sve</option>
           <option value="1" {% if filters.warranty == '1' %}selected{% endif %}>Da</option>
@@ -4533,7 +4533,7 @@ DETAIL_TEMPLATE = (
 
             <label class="label-checkbox" style="margin-top:0.6rem;">
               <input type="checkbox" name="warranty" {% if data.warranty %}checked{% endif %} />
-              Garancija
+              Jamstvo
             </label>
 
             <h3 style="margin-top:1rem;">Stavke</h3>
@@ -5477,7 +5477,7 @@ main { padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
   var modeI = document.getElementById("modeI");
   var sortBtn = document.getElementById("sort");
 
-  // r = [id, datum, vrijeme, ukupno, izvor(0 slika, 1 Excel), garancija, stavke]; stavka = [opis, kat, kol, jed, iznos]
+  // r = [id, datum, vrijeme, ukupno, izvor(0 slika, 1 Excel), jamstvo, stavke]; stavka = [opis, kat, kol, jed, iznos]
   var receipts = D.r.map(function (a) {
     var items = a[6].map(function (s) { return { d: s[0], c: s[1], q: s[2], u: s[3], t: s[4] }; });
     var sum = 0;
@@ -5546,7 +5546,7 @@ main { padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
   function receiptRowHtml(r) {
     var label = r.excel ? "Uvoz iz Excela" : (r.time ? r.time.slice(0, 5) : "");
     return '<button type="button" class="row" data-act="rec" data-id="' + r.id + '" aria-expanded="false">' +
-      '<span class="t"><b>' + dateHr(r.date) + (r.w ? '<span class="pill w">Garancija</span>' : "") + "</b>" +
+      '<span class="t"><b>' + dateHr(r.date) + (r.w ? '<span class="pill w">Jamstvo</span>' : "") + "</b>" +
       "<small>" + esc([label, plSt(r.items.length)].filter(Boolean).join(" · ")) + "</small></span>" +
       '<span class="num">' + money(r.total != null ? r.total : r.sum, r.date) + "</span>" + CHEV + "</button>";
   }
