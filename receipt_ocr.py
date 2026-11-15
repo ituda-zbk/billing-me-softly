@@ -2066,7 +2066,6 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         else:
             selected_year = datetime.now().year
         category_summary, monthly_totals = category_month_summary(db_path, selected_year)
-        onedrive_total_files = _count_importable_onedrive_files(ONEDRIVE_IMPORT_DIR)
 
         return render_template_string(
             INDEX_TEMPLATE,
@@ -2086,9 +2085,6 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             monthly_totals=monthly_totals,
             month_names=["Siječanj","Veljača","Ožujak","Travanj","Svibanj","Lipanj","Srpanj","Kolovoz","Rujan","Listopad","Studeni","Prosinac"],
             format_date=_format_date_for_display,
-            onedrive_default_path=ONEDRIVE_IMPORT_DIR,
-            onedrive_total_files=onedrive_total_files,
-            onedrive_import_limit=MAX_UPLOAD_FILES,
         )
 
     @app.route("/onedrive_status.json", methods=["GET"])
@@ -2266,7 +2262,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             return redirect(
                 url_for(
                     "index",
-                    error="OneDrive putanja nije postavljena. Unesi putanju ili postavi ONEDRIVE_IMPORT_DIR.",
+                    error="Mrežno mjesto nije postavljeno (ONEDRIVE_IMPORT_DIR u .env).",
                 )
             )
 
@@ -2275,7 +2271,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             return redirect(
                 url_for(
                     "index",
-                    error=f"OneDrive putanja ne postoji ili nije direktorij: {abs_source}",
+                    error=f"Mrežno mjesto nije dostupno ili nije folder: {abs_source}",
                 )
             )
 
@@ -2294,7 +2290,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             return redirect(
                 url_for(
                     "index",
-                    error=f"Nema slikovnih datoteka u folderu: {abs_source}",
+                    error=f"Na mrežnom mjestu nema slika računa: {abs_source}",
                 )
             )
 
@@ -3333,8 +3329,10 @@ BASE_STYLE = """
 
   /* --- Gumbi: potpisni "pečat" element na primarnim akcijama --- */
   a.button,
-  button.button {
+  button.button,
+  label.button {
     display: inline-flex;
+    flex-direction: row;
     align-items: center;
     justify-content: center;
     gap: 0.35rem;
@@ -3388,6 +3386,7 @@ BASE_STYLE = """
 
   a.button:focus-visible,
   button.button:focus-visible,
+  label.button:focus-within,
   input:focus-visible,
   select:focus-visible {
     outline: 2px solid var(--stamp);
@@ -3923,6 +3922,12 @@ INDEX_TEMPLATE = (
     cursor: pointer;
   }
   .capture-button svg { width: 30px; height: 30px; }
+  button.capture-button { width: 100%; }
+  .capture-grid form { display: flex; }
+  .capture-grid form > * { flex: 1 1 auto; }
+  .capture-button:focus-within { outline: 2px solid var(--stamp); outline-offset: 1px; }
+  .import-actions { align-items: center; }
+  .capture-grid .capture-wide { grid-column: 1 / -1; }
   .capture-button:active { background: var(--stamp); color: var(--paper-card); }
   .capture-secondary { border-color: var(--border); color: var(--ink-soft); }
   .capture-manual { margin-top: 0.6rem; }
@@ -4025,7 +4030,11 @@ INDEX_TEMPLATE = (
         <pre style="max-height:200px; overflow:auto;">{% for line in progress %}{{ line }}&#10;{% endfor %}</pre>
       </div>
     {% endif %}
-    <div class="only-mobile mobile-capture">
+    {# Načini učitavanja. Mobitel: kamera, galerija, mrežno mjesto.
+       PC: slika računa, ručni unos, mrežno mjesto. Odabir datoteka odmah šalje formu
+       (js-autosubmit); mrežno mjesto koristi ONEDRIVE_IMPORT_DIR iz konfiguracije. #}
+    {% set image_accept = "image/*,.heic,.heif,.tif,.tiff" %}
+        <div class="only-mobile mobile-capture">
       <div class="capture-grid">
         <form action="{{ url_for('upload_receipt') }}" method="post" enctype="multipart/form-data" class="js-autosubmit">
           <label class="capture-button">
@@ -4038,13 +4047,30 @@ INDEX_TEMPLATE = (
           <label class="capture-button capture-secondary">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>
             Iz galerije
-            <input class="visually-hidden" type="file" name="image" accept="image/*" multiple />
+            <input class="visually-hidden" type="file" name="image" accept="{{ image_accept }}" multiple />
           </label>
         </form>
+        <form action="{{ url_for('import_onedrive') }}" method="post" class="js-show-overlay capture-wide">
+          <button class="capture-button capture-secondary" type="submit">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+            Učitaj slike računa iz mrežnog mjesta
+          </button>
+        </form>
       </div>
-      <form action="{{ url_for('upload_receipt') }}" method="post" class="capture-manual">
+    </div>
+    <div class="panel-form only-desktop import-actions">
+      <form action="{{ url_for('upload_receipt') }}" method="post" enctype="multipart/form-data" class="js-autosubmit">
+        <label class="button button-primary">
+          Učitaj sliku računa
+          <input class="visually-hidden" type="file" name="image" accept="{{ image_accept }}" multiple />
+        </label>
+      </form>
+      <form action="{{ url_for('upload_receipt') }}" method="post">
         <input type="hidden" name="manual" value="on" />
-        <button class="button button-secondary" type="submit">Ručni unos bez slike</button>
+        <button class="button button-secondary" type="submit">Ručni unos računa</button>
+      </form>
+      <form action="{{ url_for('import_onedrive') }}" method="post" class="js-show-overlay">
+        <button class="button button-secondary" type="submit">Učitaj slike računa iz mrežnog mjesta</button>
       </form>
     </div>
     <div class="upload-overlay" id="upload-overlay" role="status" aria-live="polite">
@@ -4052,78 +4078,27 @@ INDEX_TEMPLATE = (
       <div>Šaljem fotografije&hellip;</div>
     </div>
     <script>
-      // Mobitel: odabir fotografije (kamera ili galerija) odmah šalje formu, bez
+      // Odabir datoteka (kamera, galerija, datoteke) odmah šalje formu, bez
       // dodatnog "Start" gumba; prekrivni sloj pokazuje da upload traje.
+      function showUploadOverlay() {
+        var overlay = document.getElementById('upload-overlay');
+        if (overlay) overlay.classList.add('is-visible');
+      }
       document.querySelectorAll('form.js-autosubmit input[type="file"]').forEach(function (input) {
         input.addEventListener('change', function () {
           if (!input.files || !input.files.length) return;
-          var overlay = document.getElementById('upload-overlay');
-          if (overlay) overlay.classList.add('is-visible');
+          showUploadOverlay();
           window.bmsSubmitUpload ? window.bmsSubmitUpload(input.form) : input.form.submit();
         });
+      });
+      document.querySelectorAll('form.js-show-overlay').forEach(function (form) {
+        form.addEventListener('submit', showUploadOverlay);
       });
       // Povratak tipkom "natrag" (bfcache) ne smije ostaviti prekrivni sloj.
       window.addEventListener('pageshow', function () {
         var overlay = document.getElementById('upload-overlay');
         if (overlay) overlay.classList.remove('is-visible');
       });
-    </script>
-    <form action="{{ url_for('upload_receipt') }}" method="post" enctype="multipart/form-data" class="panel-form only-desktop js-resize-submit">
-      <label style="align-self:center;">Učitaj jednu ili više (max {{ onedrive_import_limit }}) fotografija računa (PNG/JPG):</label>
-      <input type="file" name="image" accept="image/*" multiple />
-      <label style="align-self:center;">
-        <input type="checkbox" name="manual" /> Ručni unos bez slike
-      </label>
-      <button class="button button-primary" type="submit">Start</button>
-    </form>
-    <form action="{{ url_for('import_onedrive') }}" method="post" class="panel-form">
-      <label style="align-self:center;">Učitaj slike računa iz foldera:</label>
-      <input type="text" name="onedrive_path" id="onedrive-path-input" value="{{ onedrive_default_path or '' }}"
-             placeholder="npr. /home/ituda/OneDrive/Racuni" style="flex:1;" />
-      <button class="button button-primary" type="submit">Uvezi</button>
-      <p class="small-text only-desktop" style="flex-basis:100%; margin:0;">
-        Učitava maksimalno {{ onedrive_import_limit }} slikovnih datoteka (.png, .jpg, .jpeg, .webp, .heic, .tif, .tiff) iz zadane putanje po jednom kliku.
-      </p>
-      <p class="small-text" id="onedrive-status-text" style="flex-basis:100%; margin:0;{% if not (onedrive_default_path and onedrive_total_files is not none) %} display:none;{% endif %}">
-        Trenutno u folderu <code id="onedrive-status-path">{{ onedrive_default_path or '' }}</code> ima
-        <strong id="onedrive-file-count">{{ onedrive_total_files if onedrive_total_files is not none else 0 }}</strong> slikovnih datoteka.
-        To znači da će biti potrebno
-        <strong id="onedrive-import-batches">{{ ((onedrive_total_files // onedrive_import_limit) + (1 if (onedrive_total_files % onedrive_import_limit) > 0 else 0)) if onedrive_total_files else 0 }}</strong>
-        uvoza da obradiš sve račune (ako se broj ne mijenja tijekom obrade).
-      </p>
-    </form>
-    <script>
-      // Live-brojač slika u OneDrive folderu, bez reloada cijele stranice
-      // (poll-a /onedrive_status.json svake 3s i mijenja samo ovaj panel).
-      (function () {
-        var pathInput = document.getElementById('onedrive-path-input');
-        var statusText = document.getElementById('onedrive-status-text');
-        var pathLabel = document.getElementById('onedrive-status-path');
-        var countEl = document.getElementById('onedrive-file-count');
-        var batchesEl = document.getElementById('onedrive-import-batches');
-        if (!pathInput || !statusText || !countEl || !batchesEl) return;
-        var limit = {{ onedrive_import_limit }};
-
-        function refreshOnedriveCount() {
-          var path = pathInput.value.trim();
-          if (!path) {
-            statusText.style.display = 'none';
-            return;
-          }
-          fetch('/onedrive_status.json?path=' + encodeURIComponent(path))
-            .then(function (r) { return r.json(); })
-            .then(function (data) {
-              if (data.count === null || data.count === undefined) return;
-              pathLabel.textContent = path;
-              countEl.textContent = data.count;
-              batchesEl.textContent = Math.floor(data.count / limit) + (data.count % limit > 0 ? 1 : 0);
-              statusText.style.display = '';
-            })
-            .catch(function () { /* tiho ignoriraj mrežne greške, zadrži zadnju vrijednost */ });
-        }
-
-        setInterval(refreshOnedriveCount, 3000);
-      })();
     </script>
 
     {% if category_summary %}
