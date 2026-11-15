@@ -20,6 +20,7 @@ from dataclasses import dataclass, asdict
 from datetime import datetime
 from typing import Callable, Dict, List, Optional
 from uuid import uuid4
+from io import BytesIO
 from PIL import Image, ImageOps
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -506,6 +507,42 @@ def save_receipt_to_db(receipt: ReceiptData, db_path: str) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def _currency_for_date(value: Optional[str]) -> str:
+    """Oznaka valute za prikaz: računi prije 2023. su u kunama (nema stupca valute)."""
+    iso = _normalize_date_for_db(value)
+    return "kn" if iso and iso < "2023-01-01" else "€"
+
+
+def fetch_item_previews(db_path: str, receipt_ids: List[int], limit: int = 3) -> Dict[int, str]:
+    """Kratki popis prvih stavki po računu za mobilne kartice na dashboardu,
+    npr. "Mlijeko, Kruh, Jogurt +4". Upiti u komadima (SQLite limit varijabli)."""
+    previews: Dict[int, List[str]] = {}
+    counts: Dict[int, int] = {}
+    if not receipt_ids:
+        return {}
+    conn = get_db_connection(db_path)
+    try:
+        for start in range(0, len(receipt_ids), 500):
+            chunk = receipt_ids[start : start + 500]
+            placeholders = ",".join("?" * len(chunk))
+            for row in conn.execute(
+                f"SELECT receipt_id, description FROM receipt_items "
+                f"WHERE receipt_id IN ({placeholders}) ORDER BY receipt_id, position, id",
+                chunk,
+            ):
+                rid = row["receipt_id"]
+                counts[rid] = counts.get(rid, 0) + 1
+                if len(previews.setdefault(rid, [])) < limit and row["description"]:
+                    previews[rid].append(row["description"])
+    finally:
+        conn.close()
+    result = {}
+    for rid, names in previews.items():
+        extra = counts[rid] - len(names)
+        result[rid] = ", ".join(names) + (f" +{extra}" if extra > 0 else "")
+    return result
 
 
 def fetch_all_receipts(
@@ -1911,6 +1948,8 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
     app.jinja_env.globals["category_label"] = category_label
     app.jinja_env.globals["category_names"] = CATEGORY_NAMES
     app.jinja_env.globals["category_descriptions"] = CATEGORY_DESCRIPTIONS
+    app.jinja_env.globals["currency_for"] = _currency_for_date
+    app.jinja_env.globals["total_tolerance"] = TOTAL_TOLERANCE
 
     def _icon_response() -> Response:
         return Response(
@@ -1927,6 +1966,57 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
     @app.route("/favicon.ico")
     def app_icon_ico() -> Response:
         return _icon_response()
+
+    @app.route("/icon-<int:size>.png")
+    def pwa_icon(size: int) -> Response:
+        if size not in PWA_ICON_SIZES:
+            abort(404)
+        return Response(
+            _pwa_icon_png(size),
+            mimetype="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    @app.route("/manifest.webmanifest")
+    def web_manifest() -> Response:
+        manifest = {
+            "name": "Billing me softly",
+            "short_name": "Računi",
+            "lang": "hr",
+            "start_url": "/",
+            "scope": "/",
+            "display": "standalone",
+            "background_color": "#F2F4EC",
+            "theme_color": "#1C2620",
+            "icons": [
+                {"src": url_for("pwa_icon", size=192), "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+                {"src": url_for("pwa_icon", size=512), "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+            ],
+            # Android (instalirana PWA): "Dijeli -> Računi" iz galerije šalje slike
+            # ravno na /upload, isti put kao forma na početnoj stranici.
+            "share_target": {
+                "action": url_for("upload_receipt"),
+                "method": "POST",
+                "enctype": "multipart/form-data",
+                "params": {
+                    "files": [
+                        {"name": "image", "accept": ["image/*", ".jpg", ".jpeg", ".png", ".heic", ".webp"]}
+                    ]
+                },
+            },
+        }
+        return Response(
+            json.dumps(manifest, ensure_ascii=False),
+            mimetype="application/manifest+json",
+        )
+
+    @app.route("/sw.js")
+    def service_worker() -> Response:
+        return Response(
+            _SERVICE_WORKER_JS,
+            mimetype="application/javascript",
+            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+        )
 
     @app.route("/", methods=["GET"])
     def index() -> str:
@@ -1966,6 +2056,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         return render_template_string(
             INDEX_TEMPLATE,
             receipts=receipts,
+            item_previews=fetch_item_previews(db_path, [row["id"] for row in receipts]),
             error_message=request.args.get("error"),
             notice_message=request.args.get("notice"),
             progress=[],
@@ -2810,6 +2901,64 @@ def category_label(category: Optional[str]) -> Markup:
 ICON_LINKS = """
     <link rel="icon" type="image/png" href="{{ url_for('app_icon') }}" />"""
 
+# Mobitel / PWA: ide u <head> svakog templatea odmah nakon ICON_LINKS.
+# - viewport: bez njega mobilni preglednik crta stranicu na ~980 px i smanjuje je,
+#   pa @media pravila za uske ekrane nikad ne prorade.
+# - manifest + apple-* meta: "Dodaj na početni zaslon" otvara aplikaciju bez trake
+#   preglednika (iOS i Android). Android uz HTTPS može je i instalirati kao PWA i
+#   tada se pojavljuje u izborniku "Dijeli" za slike (share_target u manifestu).
+# - service worker se registrira samo u sigurnom kontekstu (HTTPS ili localhost).
+MOBILE_HEAD = """
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#1C2620" />
+    <link rel="manifest" href="{{ url_for('web_manifest') }}" />
+    <link rel="apple-touch-icon" href="{{ url_for('pwa_icon', size=180) }}" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+    <meta name="apple-mobile-web-app-title" content="Računi" />
+    <script>
+      if ('serviceWorker' in navigator && window.isSecureContext) {
+        navigator.serviceWorker.register('{{ url_for('service_worker') }}').catch(function () {});
+      }
+    </script>"""
+
+# Veličine ikona koje traže iOS (180) i Android/manifest (192, 512).
+PWA_ICON_SIZES = (180, 192, 512)
+_pwa_icon_cache: Dict[int, bytes] = {}
+
+
+def _pwa_icon_png(size: int) -> bytes:
+    """Ikona aplikacije zadane veličine, na neprozirnoj pozadini boje papira
+    (iOS prozirne kutove inače puni crnom). Izvor je TornReceipt.png iz repozitorija
+    (480 px) ako postoji, inače ugrađena 128 px ikona; rezultat se kešira."""
+    if size in _pwa_icon_cache:
+        return _pwa_icon_cache[size]
+    source_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "TornReceipt.png")
+    try:
+        source = Image.open(source_path)
+    except OSError:
+        source = Image.open(BytesIO(_APP_ICON_PNG))
+    source = source.convert("RGBA")
+    canvas = Image.new("RGBA", (size, size), (0xF2, 0xF4, 0xEC, 255))
+    inner = int(size * 0.86)  # malo ruba da Android "maskable" krug ne odreže logo
+    icon = source.resize((inner, inner), Image.LANCZOS)
+    offset = (size - inner) // 2
+    canvas.alpha_composite(icon, (offset, offset))
+    out = BytesIO()
+    canvas.convert("RGB").save(out, format="PNG", optimize=True)
+    _pwa_icon_cache[size] = out.getvalue()
+    return _pwa_icon_cache[size]
+
+
+# Minimalni service worker: ništa ne kešira (podaci moraju biti svježi), postoji
+# samo zato da je aplikacija na Androidu instalabilna kao PWA (share target).
+_SERVICE_WORKER_JS = """
+self.addEventListener('install', function () { self.skipWaiting(); });
+self.addEventListener('activate', function (event) { event.waitUntil(self.clients.claim()); });
+self.addEventListener('fetch', function () { /* mreža, bez keša */ });
+"""
+
 FONT_LINKS = """
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -3395,6 +3544,135 @@ BASE_STYLE = """
     table { font-size: 0.8rem; display: block; overflow-x: auto; white-space: nowrap; }
     .date-picker-popup { width: calc(100vw - 2.5rem); }
   }
+
+  /* --- Mobitel (<= 600 px) -------------------------------------------------
+     .only-mobile / .only-desktop: isti template nosi oba prikaza tamo gdje se
+     raspored bitno razlikuje (npr. tablica računa -> kartice). */
+  .only-mobile { display: none !important; }
+
+  /* Tablica koja se na mobitelu pretvara u kartice: svaki <tr> je kartica,
+     svaki <td> red "oznaka: vrijednost" (oznaka iz data-label). */
+  .mobile-list { list-style: none; margin: 0.8rem 0 0; padding: 0; }
+  .mobile-card {
+    display: block;
+    background: var(--paper-card);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--ink);
+    border-radius: 4px;
+    padding: 0.75rem 0.85rem;
+    margin-bottom: 0.6rem;
+    color: inherit;
+    text-decoration: none;
+  }
+  .mobile-card:active { background: var(--ledger-stripe-hover); }
+  .mobile-card-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.75rem;
+  }
+  .mobile-card-title { font-family: var(--font-display); font-weight: 600; font-size: 0.95rem; }
+  .mobile-card-amount { font-family: var(--font-display); font-weight: 700; font-size: 1.05rem; white-space: nowrap; }
+  .mobile-card-meta { font-size: 0.8rem; color: var(--ink-soft); margin-top: 0.25rem; }
+
+  /* Prekrivni "Učitavam..." dok se fotografije šalju s mobitela */
+  .upload-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 0.8rem;
+    background: rgba(28, 38, 32, 0.82);
+    color: var(--paper);
+    font-family: var(--font-display);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .upload-overlay.is-visible { display: flex; }
+  .upload-overlay-spinner {
+    width: 38px;
+    height: 38px;
+    border: 3px solid rgba(255, 255, 255, 0.3);
+    border-top-color: var(--paper);
+    border-radius: 50%;
+    animation: upload-spin 0.9s linear infinite;
+  }
+  @keyframes upload-spin { to { transform: rotate(360deg); } }
+
+  @media (max-width: 600px) {
+    .only-mobile { display: block !important; }
+    .only-desktop { display: none !important; }
+
+    .page { padding: 1rem 0.9rem 5rem; }
+
+    /* Kompaktna traka: bez barkoda/podnaslova, manji logo, gumbi u istom redu */
+    .topbar {
+      flex-direction: row;
+      align-items: center;
+      padding: 0.6rem 0.9rem 0.9rem;
+      padding-top: max(0.6rem, env(safe-area-inset-top));
+    }
+    .topbar-logo { width: 34px; height: 34px; border-radius: 8px; }
+    .topbar-brand { gap: 0.6rem; }
+    .topbar-title { font-size: 0.9rem; letter-spacing: 0.1em; }
+    .topbar-subtitle, .topbar-barcode { display: none; }
+    .topbar-actions { gap: 0.4rem; }
+
+    h1 { font-size: 1.05rem; margin-top: 0.8rem; }
+    h2 { font-size: 1rem; }
+
+    /* Dodirne mete >= 44 px; 16 px font sprječava da iOS zumira na svako polje */
+    a.button, button.button { min-height: 44px; padding: 0.55rem 0.9rem; }
+    .topbar a.button, .topbar button.button { min-height: 38px; padding: 0.4rem 0.7rem; font-size: 0.72rem; }
+    input[type="text"], input[type="number"], input[type="file"], select {
+      font-size: 16px;
+      min-height: 44px;
+      width: 100%;
+    }
+    .panel-form { padding: 0.85rem; gap: 0.7rem; }
+    .panel-form label { width: 100%; }
+    .card { padding: 0.85rem; }
+
+    /* Generička tablica -> kartice (dodaj class="table-cards" i data-label na <td>) */
+    table.table-cards, table.table-cards tbody { display: block; white-space: normal; background: transparent; }
+    table.table-cards thead { display: none; }
+    table.table-cards tr {
+      display: block;
+      background: var(--paper-card);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--ink);
+      border-radius: 4px;
+      padding: 0.55rem 0.75rem;
+      margin-bottom: 0.6rem;
+    }
+    table.table-cards td,
+    table.table-cards tbody tr:nth-child(even) td,
+    table.table-cards tbody tr:hover td {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.25rem 0;
+      border: none;
+      background: transparent;
+      text-align: right;
+      white-space: normal;
+    }
+    table.table-cards td[data-label]::before {
+      content: attr(data-label);
+      font-family: var(--font-display);
+      font-size: 0.68rem;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--ink-soft);
+      text-align: left;
+      flex: none;
+    }
+    table.table-cards td:empty { display: none; }
+    table.table-cards td .button { width: 100%; margin-top: 0.3rem; }
+  }
 """
 
 
@@ -3407,10 +3685,114 @@ INDEX_TEMPLATE = (
     <title>Billing me softly</title>"""
     + FONT_LINKS
     + ICON_LINKS
+    + MOBILE_HEAD
     + """
 <style>"""
     + BASE_STYLE
     + """
+  /* --- Dashboard: mobilni prikaz --- */
+  /* Skriveno, ali i dalje "klikabilno" preko <label> (iOS ne otvara picker za display:none).
+     !important jer mobilno pravilo za input[type=file] postavlja width:100%. */
+  .visually-hidden {
+    position: absolute !important;
+    width: 1px !important;
+    height: 1px !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    overflow: hidden !important;
+    clip: rect(0 0 0 0) !important;
+    white-space: nowrap !important;
+  }
+  .mobile-capture { margin-top: 0.4rem; }
+  .capture-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+  .capture-button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    min-height: 96px;
+    border: 1.5px solid var(--stamp);
+    border-radius: 4px;
+    background: var(--paper-card);
+    color: var(--stamp);
+    font-family: var(--font-display);
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+  .capture-button svg { width: 30px; height: 30px; }
+  .capture-button:active { background: var(--stamp); color: var(--paper-card); }
+  .capture-secondary { border-color: var(--border); color: var(--ink-soft); }
+  .capture-manual { margin-top: 0.6rem; }
+  .capture-manual .button { width: 100%; }
+
+  .month-card {
+    background: var(--paper-card);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    margin-bottom: 0.6rem;
+  }
+  .month-card > summary {
+    list-style: none;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    padding: 0.8rem 0.9rem;
+    font-family: var(--font-display);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .month-card > summary::-webkit-details-marker { display: none; }
+  .month-card > summary::before { content: "▸"; margin-right: 0.5rem; color: var(--ink-soft); }
+  .month-card[open] > summary::before { content: "▾"; }
+  .month-card > summary .month-name { flex: 1; }
+  .month-cat {
+    display: block;
+    padding: 0.55rem 0.9rem;
+    border-top: 1px dashed var(--border);
+    color: inherit;
+    text-decoration: none;
+  }
+  .month-cat:active { background: var(--ledger-stripe-hover); }
+  .month-cat-bar { height: 4px; margin-top: 0.35rem; background: var(--ledger-stripe); border-radius: 2px; }
+  .month-cat-bar span { display: block; height: 100%; background: var(--ink); border-radius: 2px; }
+
+  .filters-details > summary {
+    list-style: none;
+    margin-top: 1rem;
+    padding: 0.75rem 0.9rem;
+    background: var(--paper-card);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font-family: var(--font-display);
+    font-size: 0.8rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+  .filters-details > summary::-webkit-details-marker { display: none; }
+  .filters-details > summary::before { content: "▸ "; color: var(--ink-soft); }
+  .filters-details[open] > summary::before { content: "▾ "; }
+  .filters-active { color: var(--stamp); }
+
+  .sort-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.9rem; }
+  .sort-chips a {
+    padding: 0.45rem 0.7rem;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--paper-card);
+    color: var(--ink-soft);
+    font-family: var(--font-display);
+    font-size: 0.72rem;
+    text-decoration: none;
+  }
+  .sort-chips a.is-active { border-color: var(--ink); color: var(--ink); font-weight: 600; }
+  .mobile-card-items { font-size: 0.82rem; color: var(--ink); margin-top: 0.3rem; }
 </style>
   </head>
   <body>
@@ -3424,7 +3806,7 @@ INDEX_TEMPLATE = (
         </div>
       </div>
       <div class="topbar-actions">
-        <a class="button button-onbar" href="/">Osvježi</a>
+        <a class="button button-onbar only-desktop" href="/">Osvježi</a>
         <form method="post" action="{{ url_for('export_mobile') }}" style="margin:0;">
           <button class="button button-onbar" type="submit" title="Osvježi HTML izvoz svih računa za čitanje na mobitelu">Izvoz</button>
         </form>
@@ -3445,7 +3827,50 @@ INDEX_TEMPLATE = (
         <pre style="max-height:200px; overflow:auto;">{% for line in progress %}{{ line }}&#10;{% endfor %}</pre>
       </div>
     {% endif %}
-    <form action="{{ url_for('upload_receipt') }}" method="post" enctype="multipart/form-data" class="panel-form">
+    <div class="only-mobile mobile-capture">
+      <div class="capture-grid">
+        <form action="{{ url_for('upload_receipt') }}" method="post" enctype="multipart/form-data" class="js-autosubmit">
+          <label class="capture-button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+            Slikaj račun
+            <input class="visually-hidden" type="file" name="image" accept="image/*" capture="environment" />
+          </label>
+        </form>
+        <form action="{{ url_for('upload_receipt') }}" method="post" enctype="multipart/form-data" class="js-autosubmit">
+          <label class="capture-button capture-secondary">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>
+            Iz galerije
+            <input class="visually-hidden" type="file" name="image" accept="image/*" multiple />
+          </label>
+        </form>
+      </div>
+      <form action="{{ url_for('upload_receipt') }}" method="post" class="capture-manual">
+        <input type="hidden" name="manual" value="on" />
+        <button class="button button-secondary" type="submit">Ručni unos bez slike</button>
+      </form>
+    </div>
+    <div class="upload-overlay" id="upload-overlay" role="status" aria-live="polite">
+      <div class="upload-overlay-spinner"></div>
+      <div>Šaljem fotografije&hellip;</div>
+    </div>
+    <script>
+      // Mobitel: odabir fotografije (kamera ili galerija) odmah šalje formu, bez
+      // dodatnog "Start" gumba; prekrivni sloj pokazuje da upload traje.
+      document.querySelectorAll('form.js-autosubmit input[type="file"]').forEach(function (input) {
+        input.addEventListener('change', function () {
+          if (!input.files || !input.files.length) return;
+          var overlay = document.getElementById('upload-overlay');
+          if (overlay) overlay.classList.add('is-visible');
+          input.form.submit();
+        });
+      });
+      // Povratak tipkom "natrag" (bfcache) ne smije ostaviti prekrivni sloj.
+      window.addEventListener('pageshow', function () {
+        var overlay = document.getElementById('upload-overlay');
+        if (overlay) overlay.classList.remove('is-visible');
+      });
+    </script>
+    <form action="{{ url_for('upload_receipt') }}" method="post" enctype="multipart/form-data" class="panel-form only-desktop">
       <label style="align-self:center;">Učitaj jednu ili više (max {{ onedrive_import_limit }}) fotografija računa (PNG/JPG):</label>
       <input type="file" name="image" accept="image/*" multiple />
       <label style="align-self:center;">
@@ -3458,7 +3883,7 @@ INDEX_TEMPLATE = (
       <input type="text" name="onedrive_path" id="onedrive-path-input" value="{{ onedrive_default_path or '' }}"
              placeholder="npr. /home/ituda/OneDrive/Racuni" style="flex:1;" />
       <button class="button button-primary" type="submit">Uvezi</button>
-      <p class="small-text" style="flex-basis:100%; margin:0;">
+      <p class="small-text only-desktop" style="flex-basis:100%; margin:0;">
         Učitava maksimalno {{ onedrive_import_limit }} slikovnih datoteka (.png, .jpg, .jpeg, .webp, .heic, .tif, .tiff) iz zadane putanje po jednom kliku.
       </p>
       <p class="small-text" id="onedrive-status-text" style="flex-basis:100%; margin:0;{% if not (onedrive_default_path and onedrive_total_files is not none) %} display:none;{% endif %}">
@@ -3521,7 +3946,7 @@ INDEX_TEMPLATE = (
           ({{ current_year }})
         {% endif %}
       </h2>
-      <table>
+      <table class="only-desktop">
         <thead>
           <tr>
             <th>Kategorija</th>
@@ -3566,10 +3991,44 @@ INDEX_TEMPLATE = (
           </tr>
         </tbody>
       </table>
+
+      {# Mobitel: mjeseci kao kartice (najnoviji prvi), kategorije s iznosom i trakom #}
+      <div class="only-mobile">
+        {% set month_ns = namespace(opened=false) %}
+        {% for mi in range(11, -1, -1) %}
+          {% set month_total = monthly_totals[mi] %}
+          {% if month_total > 0 %}
+            {% set month_rows = [] %}
+            {% for category, values in category_summary.items() %}
+              {% if values[mi] > 0 %}{% set _ = month_rows.append((values[mi], category)) %}{% endif %}
+            {% endfor %}
+            {% set month_max = (month_rows|max)[0] if month_rows else 1 %}
+            <details class="month-card" {% if not month_ns.opened %}open{% endif %}>
+              <summary>
+                <span class="month-name">{{ month_names[mi] }}</span>
+                <span>{{ ("%.2f"|format(month_total)).replace(".", ",") }}{{ ' kn' if current_year < 2023 else ' €' }}</span>
+              </summary>
+              {% for value, category in month_rows|sort(reverse=true) %}
+                <a class="month-cat" href="{{ url_for('category_items', category=category, year=current_year, month=mi + 1) }}">
+                  <div class="mobile-card-row">
+                    <span class="cat-cell">{{ category_icon(category) }}{{ category }}</span>
+                    <span class="amount-cell">{{ ("%.2f"|format(value)).replace(".", ",") }}</span>
+                  </div>
+                  <div class="month-cat-bar"><span style="width: {{ (100 * value / month_max)|round(1) }}%"></span></div>
+                </a>
+              {% endfor %}
+            </details>
+            {% set month_ns.opened = true %}
+          {% endif %}
+        {% endfor %}
+      </div>
     {% endif %}
 
 
 
+    {% set filters_active = filters.date_from or filters.date_to or filters.total_min is not none or filters.total_max is not none or filters.item_search or filters.warranty %}
+    <details class="filters-details" id="filters-details" open>
+    <summary class="only-mobile">Filteri i pretraga{% if filters_active %} <span class="filters-active">&middot; aktivni</span>{% endif %}</summary>
     <form method="get"
         action="{{ url_for('index') }}#receipts-list"
         class="panel-form">
@@ -3616,8 +4075,47 @@ INDEX_TEMPLATE = (
         <a class="button button-secondary" href="/">Resetiraj</a>
       </div>
     </form>
+    </details>
+    <script>
+      // Na mobitelu su filteri sklopljeni dok nijedan nije aktivan.
+      (function () {
+        var details = document.getElementById('filters-details');
+        if (details && window.matchMedia('(max-width: 600px)').matches && {{ 'false' if filters_active else 'true' }}) {
+          details.removeAttribute('open');
+        }
+      })();
+    </script>
     {% if receipts %}
-      <table>
+      <div class="sort-chips only-mobile" id="receipts-list">
+        {% for key, label in [('date', 'Datum'), ('total', 'Iznos'), ('updated_at', 'Ažurirano'), ('id', 'ID')] %}
+          {% set is_current = sort_by == key %}
+          <a class="{{ 'is-active' if is_current else '' }}"
+             href="{{ url_for('index', sort=key, dir=('asc' if is_current and direction == 'desc' else 'desc')) }}#receipts-list">
+            {{ label }}{% if is_current %} {{ '↓' if direction == 'desc' else '↑' }}{% endif %}
+          </a>
+        {% endfor %}
+      </div>
+      <ul class="mobile-list only-mobile">
+        {% for receipt in receipts %}
+          {% set currency = currency_for(receipt.date) %}
+          <li>
+            <a class="mobile-card" href="{{ url_for('receipt_detail', receipt_id=receipt.id) }}">
+              <div class="mobile-card-row">
+                <span class="mobile-card-title">{{ format_date(receipt.date) or "bez datuma" }}</span>
+                <span class="mobile-card-amount">{{ ("%.2f"|format(receipt.total)).replace(".", ",") ~ ' ' ~ currency if receipt.total is not none else "—" }}</span>
+              </div>
+              {% if item_previews.get(receipt.id) %}
+                <div class="mobile-card-items">{{ item_previews[receipt.id] }}</div>
+              {% endif %}
+              <div class="mobile-card-meta">
+                #{{ receipt.id }}{% if receipt.time %} &middot; {{ receipt.time }}{% endif %}
+                {% if receipt.warranty %} &middot; <span class="warranty-pill warranty-yes">Jamstvo</span>{% endif %}
+              </div>
+            </a>
+          </li>
+        {% endfor %}
+      </ul>
+      <table class="only-desktop">
         <thead>
           <tr>
             <th><a href="{{ url_for('index', sort='id', dir='asc' if sort_by != 'id' or direction == 'desc' else 'desc') }}">ID</a></th>
@@ -3677,6 +4175,7 @@ DETAIL_TEMPLATE = (
     <title>Račun {{ receipt.id if receipt and receipt.id else 'Novi račun' }}</title>"""
     + FONT_LINKS
     + ICON_LINKS
+    + MOBILE_HEAD
     + """
     <style>"""
     + BASE_STYLE
@@ -3747,6 +4246,96 @@ DETAIL_TEMPLATE = (
           flex: 1 1 100%;
         }
       }
+
+      .receipt-image-link { display: block; cursor: zoom-in; }
+
+      .sum-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        padding: 0.35rem 0.6rem;
+        border: 1px solid var(--border);
+        border-radius: 3px;
+        font-family: var(--font-display);
+        font-size: 0.8rem;
+        font-variant-numeric: tabular-nums;
+        color: var(--ink-soft);
+        background: var(--paper);
+      }
+      .sum-badge.is-ok { color: var(--success); border-color: var(--success); }
+      .sum-badge.is-off { color: var(--stamp-dark); border-color: var(--stamp); }
+
+      /* --- Mobitel: stavke kao kartice, akcije u traci zalijepljenoj za dno --- */
+      @media (max-width: 600px) {
+        .detail-layout { gap: 0; margin-top: 0.5rem; }
+        .receipt-image { max-height: 45vh; }
+        .rotate-group .button { flex: 1 1 0; }
+        .rotate-group form { flex: 1 1 0; display: flex; }
+        .rotate-group form .button { width: 100%; }
+
+        .date-field-row { display: flex; width: 100%; }
+        .date-field-row input { flex: 1 1 auto; }
+        .date-picker-toggle { min-width: 48px; }
+        .detail-form-card label { margin-top: 0.7rem; }
+
+        #items-table, #items-table tbody { display: block; white-space: normal; background: transparent; overflow: visible; }
+        #items-table thead { display: none; }
+        #items-table tr {
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 0.45rem 0.5rem;
+          padding: 0.7rem;
+          margin-bottom: 0.6rem;
+          background: var(--paper-card);
+          border: 1px solid var(--border);
+          border-left: 3px solid var(--ink);
+          border-radius: 4px;
+        }
+        #items-table td,
+        #items-table tbody tr:nth-child(even) td,
+        #items-table tbody tr:hover td {
+          display: block;
+          padding: 0;
+          border: none;
+          background: transparent;
+        }
+        #items-table td.c-desc,
+        #items-table td.c-cat,
+        #items-table td.c-del { grid-column: 1 / -1; }
+        #items-table td[data-label]::before {
+          content: attr(data-label);
+          display: block;
+          margin-bottom: 0.2rem;
+          font-family: var(--font-display);
+          font-size: 0.64rem;
+          letter-spacing: 0.05em;
+          text-transform: uppercase;
+          color: var(--ink-soft);
+        }
+        #items-table .cat-select { display: flex; width: 100%; gap: 0.3rem; }
+        #items-table .cat-select select { flex: 1 1 auto; min-width: 0; }
+        #items-table td.c-del .button { width: 100%; min-height: 36px; }
+
+        #items-sum-wrapper { display: none; }
+
+        .actions {
+          position: sticky;
+          bottom: 0;
+          z-index: 20;
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 0.5rem;
+          margin: 0.9rem -0.85rem -0.85rem;
+          padding: 0.6rem 0.85rem calc(0.6rem + env(safe-area-inset-bottom));
+          background: var(--paper-card);
+          border-top: 1px solid var(--border);
+          box-shadow: 0 -6px 14px rgba(28, 38, 32, 0.08);
+        }
+        .actions .sum-badge { grid-column: 1 / -1; justify-content: center; }
+        .actions .button { width: 100%; }
+        .actions .button-primary { transform: none; background: var(--stamp); color: var(--paper-card); }
+        .actions .js-back { display: none; }
+      }
     </style>
   </head>
   <body>
@@ -3804,13 +4393,15 @@ DETAIL_TEMPLATE = (
 
           {% set has_real_image = receipt and receipt.id and receipt.image_path and not receipt.image_path.startswith('manual://') %}
           {% if has_real_image %}
-            <img class="receipt-image"
-                 src="{{ url_for('receipt_image', receipt_id=receipt.id) }}"
-                 alt="Račun" />
+            {% set image_url = url_for('receipt_image', receipt_id=receipt.id) %}
+            <a class="receipt-image-link" href="{{ image_url }}" target="_blank" rel="noopener" title="Otvori sliku u punoj veličini">
+              <img class="receipt-image" src="{{ image_url }}" alt="Račun" />
+            </a>
           {% elif preview_image_path %}
-            <img class="receipt-image"
-                 src="{{ url_for('preview_image', path=preview_image_path, v=preview_image_mtime or 0) }}"
-                 alt="Račun" />
+            {% set image_url = url_for('preview_image', path=preview_image_path, v=preview_image_mtime or 0) %}
+            <a class="receipt-image-link" href="{{ image_url }}" target="_blank" rel="noopener" title="Otvori sliku u punoj veličini">
+              <img class="receipt-image" src="{{ image_url }}" alt="Račun" />
+            </a>
           {% else %}
             <p class="small-text">Nema priložene slike.</p>
           {% endif %}
@@ -3833,7 +4424,7 @@ DETAIL_TEMPLATE = (
             {% endif %}
           {% endif %}
 
-          <p class="small-text" style="margin-top:0.5rem;">
+          <p class="small-text only-desktop" style="margin-top:0.5rem;">
             <strong>Datoteka:</strong>
             {{ receipt.image_path if receipt and receipt.image_path else (preview_image_path or 'Ručni unos') }}
           </p>
@@ -3943,6 +4534,7 @@ DETAIL_TEMPLATE = (
             <label>Ukupno (€):</label>
             <input type="text"
                    name="total"
+                   inputmode="decimal"
                    value="{{ ('%.2f'|format(data.total)).replace('.', ',') if data.total is not none else '' }}" />
 
             <label class="label-checkbox" style="margin-top:0.6rem;">
@@ -3965,12 +4557,12 @@ DETAIL_TEMPLATE = (
               <tbody id="items-body">
                 {% for item in items %}
                 <tr>
-                  <td>
+                  <td class="c-desc">
                     <input type="text"
                            name="item-description"
                            value="{{ item.description }}" />
                   </td>
-                  <td>
+                  <td class="c-cat">
                     <span class="cat-select">
                     <span class="cat-select-icon cat-tip" tabindex="0"
                           data-tip="{{ category_descriptions.get(item.category, '') }}">{{ category_icon(item.category) }}</span>
@@ -3983,22 +4575,25 @@ DETAIL_TEMPLATE = (
                     </select>
                     </span>
                   </td>
-                  <td>
+                  <td class="c-qty" data-label="Količina">
                     <input type="text"
                            name="item-quantity"
+                           inputmode="decimal"
                            value="{{ ('%.4f'|format(item.quantity)).replace('.', ',') if item.quantity is not none else '' }}" />
                   </td>
-                  <td>
+                  <td class="c-unit" data-label="Jed. cijena">
                     <input type="text"
                            name="item-unit-price"
+                           inputmode="decimal"
                            value="{{ ('%.2f'|format(item.unit_price)).replace('.', ',') if item.unit_price is not none else '' }}" />
                   </td>
-                  <td>
+                  <td class="c-total" data-label="Ukupno">
                     <input type="text"
                            name="item-total-price"
+                           inputmode="decimal"
                            value="{{ ('%.2f'|format(item.total_price)).replace('.', ',') if item.total_price is not none else '' }}" />
                   </td>
-                  <td>
+                  <td class="c-del">
                     <button type="button" class="button button-secondary" onclick="removeRow(this)">Obriši</button>
                   </td>
                 </tr>
@@ -4012,6 +4607,7 @@ DETAIL_TEMPLATE = (
             </div>
 
             <div class="actions">
+              <span class="sum-badge" id="sum-badge" aria-live="polite"></span>
               <button class="button button-secondary" type="button" id="add-item">Dodaj stavku</button>
               <button class="button button-primary" type="submit">Spremi promjene</button>
               {% if is_new %}
@@ -4022,7 +4618,7 @@ DETAIL_TEMPLATE = (
                   Odbaci ovaj račun
                 </button>
               {% endif %}
-              <a class="button button-secondary" href="{{ url_for('index') }}">Natrag</a>
+              <a class="button button-secondary js-back" href="{{ url_for('index') }}">Natrag</a>
             </div>
           </form>
           {% if receipt and receipt.id and not is_new %}
@@ -4074,6 +4670,23 @@ DETAIL_TEMPLATE = (
           if (label) {
             label.textContent = formatEuro(sum);
           }
+
+          // Značka "zbroj stavki vs. ukupno" (na mobitelu u traci na dnu)
+          const badge = document.getElementById('sum-badge');
+          if (badge) {
+            const totalInput = document.querySelector('input[name="total"]');
+            const total = totalInput ? parseEuro(totalInput.value) : NaN;
+            badge.classList.remove('is-ok', 'is-off');
+            if (!isFinite(total)) {
+              badge.textContent = 'Σ stavke ' + formatEuro(sum);
+            } else if (Math.abs(sum - total) <= {{ total_tolerance }}) {
+              badge.textContent = 'Σ ' + formatEuro(sum) + ' = ukupno ✓';
+              badge.classList.add('is-ok');
+            } else {
+              badge.textContent = 'Σ ' + formatEuro(sum) + ' ≠ ukupno ' + formatEuro(total);
+              badge.classList.add('is-off');
+            }
+          }
         }
 
         function removeRow(button) {
@@ -4088,8 +4701,8 @@ DETAIL_TEMPLATE = (
           const tbody = document.getElementById('items-body');
           const row = document.createElement('tr');
           row.innerHTML = `
-            <td><input type="text" name="item-description" /></td>
-            <td>
+            <td class="c-desc"><input type="text" name="item-description" /></td>
+            <td class="c-cat">
               <span class="cat-select">
               <span class="cat-select-icon cat-tip" tabindex="0"
                     data-tip="{{ category_descriptions[category_names[0]] }}">{{ category_icon(category_names[0]) }}</span>
@@ -4100,12 +4713,14 @@ DETAIL_TEMPLATE = (
               </select>
               </span>
             </td>
-            <td><input type="text" name="item-quantity" /></td>
-            <td><input type="text" name="item-unit-price" /></td>
-            <td><input type="text" name="item-total-price" /></td>
-            <td><button type="button" class="button button-secondary" onclick="removeRow(this)">Obriši</button></td>
+            <td class="c-qty" data-label="Količina"><input type="text" name="item-quantity" inputmode="decimal" /></td>
+            <td class="c-unit" data-label="Jed. cijena"><input type="text" name="item-unit-price" inputmode="decimal" /></td>
+            <td class="c-total" data-label="Ukupno"><input type="text" name="item-total-price" inputmode="decimal" /></td>
+            <td class="c-del"><button type="button" class="button button-secondary" onclick="removeRow(this)">Obriši</button></td>
           `;
           tbody.appendChild(row);
+          const firstInput = row.querySelector('input[name="item-description"]');
+          if (firstInput) firstInput.focus();
         });
 
         document.addEventListener('input', function (event) {
@@ -4293,6 +4908,7 @@ CATEGORY_ITEMS_TEMPLATE = (
     <title>Pregled kategorije {{ category }} - {{ month_name }} {{ year }}</title>"""
     + FONT_LINKS
     + ICON_LINKS
+    + MOBILE_HEAD
     + """
     <style>"""
     + BASE_STYLE
@@ -4320,7 +4936,25 @@ CATEGORY_ITEMS_TEMPLATE = (
       </p>
 
       {% if items %}
-        <table>
+        <ul class="mobile-list only-mobile">
+          {% for item in items %}
+            <li>
+              <a class="mobile-card" href="{{ url_for('receipt_detail', receipt_id=item.receipt_id) }}">
+                <div class="mobile-card-row">
+                  <span class="mobile-card-title">{{ item.description }}</span>
+                  <span class="mobile-card-amount">{% if item.total_price is not none %}{{ ('%.2f'|format(item.total_price)).replace('.', ',') }}{% endif %}</span>
+                </div>
+                <div class="mobile-card-meta">
+                  {{ format_date(item.raw_date) or "bez datuma" }}{% if item.time %} &middot; {{ item.time }}{% endif %} &middot; račun #{{ item.receipt_id }}
+                  {% if item.quantity is not none and item.unit_price is not none %}
+                    &middot; {{ ('%g'|format(item.quantity)).replace('.', ',') }} &times; {{ ('%.2f'|format(item.unit_price)).replace('.', ',') }}
+                  {% endif %}
+                </div>
+              </a>
+            </li>
+          {% endfor %}
+        </ul>
+        <table class="only-desktop">
           <thead>
             <tr>
               <th>ID računa</th>
@@ -4336,19 +4970,13 @@ CATEGORY_ITEMS_TEMPLATE = (
           <tbody>
             {% for item in items %}
               <tr>
-                <td>{{ item.receipt_id }}</td>
-                <td>{{ format_date(item.raw_date) or "—" }}</td>
-                <td>{{ item.time or "—" }}</td>
-                <td>{{ item.description }}</td>
-                <td class="amount-cell">
-                  {{ ('%.4f'|format(item.quantity)).replace('.', ',') if item.quantity is not none else '' }}
-                </td>
-                <td class="amount-cell">
-                  {{ ('%.2f'|format(item.unit_price)).replace('.', ',') if item.unit_price is not none else '' }}
-                </td>
-                <td class="amount-cell">
-                  {{ ('%.2f'|format(item.total_price)).replace('.', ',') if item.total_price is not none else '' }}
-                </td>
+                <td data-label="Račun">#{{ item.receipt_id }}</td>
+                <td data-label="Datum">{{ format_date(item.raw_date) or "—" }}</td>
+                <td data-label="Vrijeme">{{ item.time or "—" }}</td>
+                <td data-label="Opis">{{ item.description }}</td>
+                <td class="amount-cell" data-label="Količina">{% if item.quantity is not none %}{{ ('%.4f'|format(item.quantity)).replace('.', ',') }}{% endif %}</td>
+                <td class="amount-cell" data-label="Jed. cijena">{% if item.unit_price is not none %}{{ ('%.2f'|format(item.unit_price)).replace('.', ',') }}{% endif %}</td>
+                <td class="amount-cell" data-label="Ukupno">{% if item.total_price is not none %}{{ ('%.2f'|format(item.total_price)).replace('.', ',') }}{% endif %}</td>
                 <td>
                   <a class="button button-primary"
                      href="{{ url_for('receipt_detail', receipt_id=item.receipt_id) }}">
@@ -4381,6 +5009,7 @@ BATCH_STATUS_TEMPLATE = (
     <title>Obrada u tijeku &mdash; Billing me softly</title>"""
     + FONT_LINKS
     + ICON_LINKS
+    + MOBILE_HEAD
     + """
     <style>"""
     + BASE_STYLE
@@ -4442,7 +5071,7 @@ BATCH_STATUS_TEMPLATE = (
             Ove slike su bajt-identične računu koji je već u bazi (isti sadržaj datoteke),
             pa nisu ponovno slane na OCR. Nisu spremljene ni na koji drugi način.
           </p>
-          <table>
+          <table class="table-cards">
             <thead>
               <tr>
                 <th>Datoteka</th>
@@ -4452,8 +5081,8 @@ BATCH_STATUS_TEMPLATE = (
             <tbody>
               {% for dup in duplicates %}
               <tr>
-                <td>{{ dup.name }}</td>
-                <td>
+                <td data-label="Datoteka">{{ dup.name }}</td>
+                <td data-label="Već postoji">
                   <a class="cell-link" href="{{ url_for('receipt_detail', receipt_id=dup.receipt_id) }}">
                     Račun #{{ dup.receipt_id }}{% if dup.date %} &mdash; {{ format_date(dup.date) }}{% endif %}{% if dup.total is not none %} &mdash; {{ ('%.2f'|format(dup.total)).replace('.', ',') }} €{% endif %}
                   </a>
@@ -4467,7 +5096,7 @@ BATCH_STATUS_TEMPLATE = (
 
       {% if files %}
       <div class="card">
-        <table>
+        <table class="table-cards">
           <thead>
             <tr>
               <th>Datoteka</th>
@@ -4478,8 +5107,8 @@ BATCH_STATUS_TEMPLATE = (
           <tbody>
             {% for file in files %}
             <tr data-idx="{{ file.idx }}">
-              <td>{{ file.name }}</td>
-              <td>
+              <td data-label="Datoteka" style="word-break: break-all;">{{ file.name }}</td>
+              <td data-label="Status">
                 <span class="warranty-pill status-{{ file.status }}" id="status-{{ file.idx }}">
                   {% if file.status == 'queued' %}Na čekanju
                   {%- elif file.status == 'processing' %}Obrađuje se
