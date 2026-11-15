@@ -515,9 +515,10 @@ def _currency_for_date(value: Optional[str]) -> str:
     return "kn" if iso and iso < "2023-01-01" else "€"
 
 
-def fetch_item_previews(db_path: str, receipt_ids: List[int], limit: int = 3) -> Dict[int, str]:
-    """Kratki popis prvih stavki po računu za mobilne kartice na dashboardu,
-    npr. "Mlijeko, Kruh, Jogurt +4". Upiti u komadima (SQLite limit varijabli)."""
+def fetch_item_previews(db_path: str, receipt_ids: List[int], limit: int = 5) -> Dict[int, str]:
+    """Prvih `limit` stavki po računu za popis računa na dashboardu (stupac
+    "Stavke računa" i mobilne kartice), npr. "Mlijeko, Kruh, Jogurt, Sir, Med,..."
+    — ",..." znači da račun ima još stavki. Upiti u komadima (SQLite limit varijabli)."""
     previews: Dict[int, List[str]] = {}
     counts: Dict[int, int] = {}
     if not receipt_ids:
@@ -540,8 +541,8 @@ def fetch_item_previews(db_path: str, receipt_ids: List[int], limit: int = 3) ->
         conn.close()
     result = {}
     for rid, names in previews.items():
-        extra = counts[rid] - len(names)
-        result[rid] = ", ".join(names) + (f" +{extra}" if extra > 0 else "")
+        more = counts[rid] > len(names)
+        result[rid] = ", ".join(names) + (",..." if more else "")
     return result
 
 
@@ -4119,7 +4120,7 @@ INDEX_TEMPLATE = (
         <thead>
           <tr>
             <th><a href="{{ url_for('index', sort='id', dir='asc' if sort_by != 'id' or direction == 'desc' else 'desc') }}">ID</a></th>
-            <th><a href="{{ url_for('index', sort='image_path', dir='asc' if sort_by != 'image_path' or direction == 'desc' else 'desc') }}">Slika</a></th>
+            <th>Stavke računa</th>
             <th><a href="{{ url_for('index', sort='date', dir='asc' if sort_by != 'date' or direction == 'desc' else 'desc') }}">Datum računa</a></th>
             <th><a href="{{ url_for('index', sort='time', dir='asc' if sort_by != 'time' or direction == 'desc' else 'desc') }}">Vrijeme računa</a></th>
             <th class="amount-header">
@@ -4136,7 +4137,7 @@ INDEX_TEMPLATE = (
           {% for receipt in receipts %}
           <tr>
             <td>{{ receipt.id }}</td>
-            <td>{{ receipt.image_path }}</td>
+            <td>{{ item_previews.get(receipt.id, '') }}</td>
             <td>{{ format_date(receipt.date) or "—" }}</td>
             <td>{{ receipt.time or "—" }}</td>
             <td class="amount-cell">
