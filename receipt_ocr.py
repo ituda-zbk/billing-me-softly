@@ -36,6 +36,8 @@ from config import (
     DEFAULT_DB_PATH,
     DEFAULT_LANG,
     DEFAULT_RESIZE_MAX,
+    CLIENT_RESIZE_FACTOR,
+    CLIENT_RESIZE_MIN_SHORT_SIDE,
     ENABLE_IMAGE_NORMALIZATION,
     GEMINI_API_KEY_ENV,
     GEMINI_MODEL,
@@ -764,6 +766,16 @@ def fetch_receipt_record(receipt_id: int, db_path: str) -> sqlite3.Row:
         return row
     finally:
         conn.close()
+
+
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _client_hash_or_none(value: Optional[str]) -> Optional[str]:
+    """sha256 izvorne datoteke koji je izračunao preglednik prije smanjivanja
+    slike (CLIENT_RESIZE_JS); None ako ga nema ili nije valjan hex."""
+    value = (value or "").strip().lower()
+    return value if _SHA256_HEX_RE.match(value) else None
 
 
 def _sha256_of_file(path: str) -> str:
@@ -1947,6 +1959,8 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         name: str(category_icon(name)) for name in CATEGORY_ICONS
     }
     app.jinja_env.globals["category_label"] = category_label
+    app.jinja_env.globals["client_resize_factor"] = CLIENT_RESIZE_FACTOR
+    app.jinja_env.globals["client_resize_min_short_side"] = CLIENT_RESIZE_MIN_SHORT_SIDE
     app.jinja_env.globals["category_names"] = CATEGORY_NAMES
     app.jinja_env.globals["category_descriptions"] = CATEGORY_DESCRIPTIONS
     app.jinja_env.globals["currency_for"] = _currency_for_date
@@ -2124,7 +2138,13 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
 
     @app.route("/upload", methods=["POST"])
     def upload_receipt() -> str:
-        upload_files = [f for f in request.files.getlist("image") if f and f.filename]
+        raw_files = request.files.getlist("image")
+        # Preglednik šalje sha256 IZVORNIKA uz svaku (smanjenu) sliku, istim redom.
+        raw_hashes = request.form.getlist("image_sha256")
+        if len(raw_hashes) != len(raw_files):
+            raw_hashes = [""] * len(raw_files)
+        upload_pairs = [(f, _client_hash_or_none(h)) for f, h in zip(raw_files, raw_hashes) if f and f.filename]
+        upload_files = [f for f, _ in upload_pairs]
         manual_entry = request.form.get("manual") == "on"
 
         # Ograničenje: max MAX_UPLOAD_FILES datoteka odjednom
@@ -2182,7 +2202,9 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         # --- Obrada uploadanih slika ---
         upload_jobs: List[tuple[str, Optional[str], Optional[str]]] = []
         duplicate_notices: List[dict] = []
-        for upload_file in upload_files:
+        received_bytes = 0
+        client_hashed = 0
+        for upload_file, client_hash in upload_pairs:
             original_name = secure_filename(upload_file.filename)
             if not original_name:
                 original_name = "receipt.png"
@@ -2197,10 +2219,16 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
 
             temp_path = os.path.join(upload_dir, filename)
             upload_file.save(temp_path)
+            received_bytes += os.path.getsize(temp_path)
 
             # Hash IZVORNIH bajtova (prije OCR obrade) — ako je bajt-identična slika
             # već negdje spremljena kao račun, preskoči OCR i ne troši Gemini kvotu.
-            file_hash = _sha256_of_file(temp_path)
+            # Ako je preglednik sliku smanjio, poslao je hash izvornika (client_hash).
+            if client_hash:
+                file_hash = client_hash
+                client_hashed += 1
+            else:
+                file_hash = _sha256_of_file(temp_path)
             existing = find_receipt_by_hash(file_hash, db_path)
             if existing:
                 os.remove(temp_path)
@@ -2216,6 +2244,10 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
 
             upload_jobs.append((temp_path, None, file_hash))
 
+        log_progress(
+            f"Upload: {len(upload_pairs)} datoteka, {received_bytes / 1024:.0f} KB primljeno"
+            f" (hash iz preglednika za {client_hashed})"
+        )
         return _start_batch_or_redirect(
             upload_jobs, duplicate_notices, upload_lang, upload_model, "spremljeno"
         )
@@ -2510,8 +2542,9 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         saved_path = os.path.join(upload_dir, filename)
         upload_file.save(saved_path)
 
-        # Hash izvornih bajtova, prije nego što ih normalize/resize promijeni na disku.
-        file_hash = _sha256_of_file(saved_path)
+        # Hash izvornih bajtova, prije nego što ih normalize/resize promijeni na disku
+        # (ili hash izvornika iz preglednika, ako je on sliku već smanjio).
+        file_hash = _client_hash_or_none(request.form.get("image_sha256")) or _sha256_of_file(saved_path)
 
         normalize_image_orientation(saved_path)
         saved_path = ensure_gemini_compatible_image(saved_path)
@@ -2922,7 +2955,171 @@ MOBILE_HEAD = """
       if ('serviceWorker' in navigator && window.isSecureContext) {
         navigator.serviceWorker.register('{{ url_for('service_worker') }}').catch(function () {});
       }
+      window.BMS_RESIZE = { factor: {{ client_resize_factor }}, minShortSide: {{ client_resize_min_short_side }} };
     </script>"""
+
+
+# Smanjivanje slike u pregledniku prije slanja (forme s klasom js-autosubmit na
+# dashboardu i js-resize-submit na računu). Preglednik prvo izračuna sha256
+# IZVORNE datoteke (duplikati ostaju bajt-točni kao i bez ovoga), zatim je na
+# canvasu proporcionalno smanji na CLIENT_RESIZE_FACTOR (0.25 = četvrtina širine
+# i visine), ali kraća stranica ne ide ispod CLIENT_RESIZE_MIN_SHORT_SIDE px (uske,
+# duge trake računa inače postanu nečitljive za OCR); JPEG 85. Pošalje smanjenu sliku + hash u polju image_sha256. Ako išta ne uspije
+# (stari preglednik, HEIC na Androidu, premalo memorije), šalje se izvornik i
+# server sve radi kao prije. crypto.subtle postoji samo na HTTPS-u/localhostu,
+# pa za http:// na LAN-u postoji i JS implementacija SHA-256.
+# Napomena: ide u Jinja predložak, pa JS ne smije sadržavati dvostruke vitičaste
+# zagrade ni otvarati Jinja komentar (vitičasta zagrada + ljestve).
+CLIENT_RESIZE_JS = r"""
+    <script>
+      (function () {
+        var RS = window.BMS_RESIZE || { factor: 0.25, minShortSide: 750 };
+        var K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+          0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+          0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+          0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+          0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+          0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+          0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+          0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+        function sha256Js(bytes) {
+          var H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+          var len = bytes.length;
+          var padded = new Uint8Array(((len + 9 + 63) >> 6) << 6);
+          padded.set(bytes); padded[len] = 0x80;
+          var dv = new DataView(padded.buffer);
+          dv.setUint32(padded.length - 8, Math.floor(len / 0x20000000));
+          dv.setUint32(padded.length - 4, (len << 3) >>> 0);
+          var W = new Int32Array(64), t, a, b, c, d, e, f, g, h, x, y, t1, t2;
+          for (var off = 0; off < padded.length; off += 64) {
+            for (t = 0; t < 16; t++) W[t] = dv.getUint32(off + t * 4);
+            for (t = 16; t < 64; t++) {
+              x = W[t - 15]; y = W[t - 2];
+              W[t] = (W[t - 16] + (((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3)) + W[t - 7]
+                      + (((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10))) | 0;
+            }
+            a = H[0]; b = H[1]; c = H[2]; d = H[3]; e = H[4]; f = H[5]; g = H[6]; h = H[7];
+            for (t = 0; t < 64; t++) {
+              t1 = (h + (((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7)))
+                    + ((e & f) ^ (~e & g)) + K[t] + W[t]) | 0;
+              t2 = ((((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10)))
+                    + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+              h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+            }
+            H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+            H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+          }
+          return H.map(function (v) { return ('00000000' + (v >>> 0).toString(16)).slice(-8); }).join('');
+        }
+        window.bmsSha256Js = sha256Js;
+        function sha256Hex(buffer) {
+          if (window.crypto && crypto.subtle && window.isSecureContext) {
+            return crypto.subtle.digest('SHA-256', buffer).then(function (digest) {
+              return Array.from(new Uint8Array(digest)).map(function (v) {
+                return ('0' + v.toString(16)).slice(-2);
+              }).join('');
+            });
+          }
+          return Promise.resolve(sha256Js(new Uint8Array(buffer)));
+        }
+        function loadImage(file) {
+          return new Promise(function (resolve, reject) {
+            var url = URL.createObjectURL(file);
+            var img = new Image();
+            img.onload = function () { resolve({ img: img, url: url }); };
+            img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('decode')); };
+            img.src = url;
+          });
+        }
+        // Vraća smanjeni JPEG Blob, ili null kad smanjivanje nema smisla
+        // (slika je već unutar granica ili rezultat ne bi bio manji).
+        function shrink(file) {
+          return loadImage(file).then(function (loaded) {
+            var img = loaded.img;
+            // naturalWidth/Height već uzimaju u obzir EXIF orijentaciju (moderni preglednici).
+            var w = img.naturalWidth, h = img.naturalHeight;
+            // Proporcionalno na RS.factor širine i visine, ali kraća stranica >= RS.minShortSide.
+            var scale = Math.max(RS.factor, RS.minShortSide / Math.min(w, h));
+            if (!w || !h || scale >= 1) { URL.revokeObjectURL(loaded.url); return null; }
+            var tw = Math.max(1, Math.floor(w * scale)), th = Math.max(1, Math.floor(h * scale));
+            // Postupno prepolovljavanje: jedan korak s 4000 na 800 px daje nazubljena slova.
+            var src = img, cw = w, ch = h;
+            while (cw / 2 >= tw && ch / 2 >= th) {
+              var half = document.createElement('canvas');
+              half.width = Math.floor(cw / 2); half.height = Math.floor(ch / 2);
+              var hctx = half.getContext('2d');
+              hctx.imageSmoothingQuality = 'high';
+              hctx.drawImage(src, 0, 0, half.width, half.height);
+              src = half; cw = half.width; ch = half.height;
+            }
+            var canvas = document.createElement('canvas');
+            canvas.width = tw; canvas.height = th;
+            var ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, tw, th);
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(src, 0, 0, tw, th);
+            URL.revokeObjectURL(loaded.url);
+            return new Promise(function (resolve) { canvas.toBlob(resolve, 'image/jpeg', 0.85); })
+              .then(function (blob) { return blob && blob.size < file.size ? blob : null; });
+          }).catch(function () { return null; });
+        }
+        function prepareFile(file) {
+          return file.arrayBuffer().then(function (buffer) {
+            return sha256Hex(buffer);
+          }).then(function (hash) {
+            return shrink(file).then(function (small) {
+              if (!small) return { blob: file, name: file.name, hash: hash };
+              return { blob: small, name: file.name.replace(/\.[^.]*$/, '') + '.jpg', hash: hash };
+            });
+          }).catch(function () {
+            return { blob: file, name: file.name, hash: '' };  // server sam računa hash
+          });
+        }
+        var supported = !!(window.fetch && window.FormData && window.Promise && window.Blob &&
+          Blob.prototype.arrayBuffer && window.HTMLCanvasElement && HTMLCanvasElement.prototype.toBlob);
+        window.bmsSubmitUpload = function (form) {
+          var input = form.querySelector('input[type="file"]');
+          var files = input && input.files ? Array.prototype.slice.call(input.files) : [];
+          if (!supported || !files.length) { form.submit(); return; }
+          var fieldName = input.name || 'image';
+          var chain = Promise.resolve([]);
+          files.forEach(function (file) {  // jedna po jedna: manje memorije na mobitelu
+            chain = chain.then(function (done) {
+              return prepareFile(file).then(function (prepared) { done.push(prepared); return done; });
+            });
+          });
+          chain.then(function (prepared) {
+            var data = new FormData();
+            Array.prototype.forEach.call(form.elements, function (el) {
+              if (!el.name || el.disabled || el.type === 'file') return;
+              if ((el.type === 'checkbox' || el.type === 'radio') && !el.checked) return;
+              data.append(el.name, el.value);
+            });
+            prepared.forEach(function (p) {
+              data.append(fieldName, p.blob, p.name);
+              data.append('image_sha256', p.hash);
+            });
+            return fetch(form.action, { method: 'POST', body: data, credentials: 'same-origin' })
+              .then(function (resp) {
+                if (resp.redirected) { window.location.href = resp.url; return; }
+                return resp.text().then(function (html) {
+                  document.open(); document.write(html); document.close();
+                });
+              }, function () { form.submit(); });  // mreža pala prije odgovora: pošalji izvornike
+          }).catch(function () { form.submit(); });
+        };
+        document.addEventListener('submit', function (event) {
+          var form = event.target;
+          if (!form.classList || !form.classList.contains('js-resize-submit')) return;
+          event.preventDefault();
+          var button = form.querySelector('button[type="submit"]');
+          if (button) { button.disabled = true; button.textContent = 'Šaljem…'; }
+          window.bmsSubmitUpload(form);
+        });
+      })();
+    </script>"""
+
+MOBILE_HEAD += CLIENT_RESIZE_JS
 
 # Veličine ikona koje traže iOS (180) i Android/manifest (192, 512).
 PWA_ICON_SIZES = (180, 192, 512)
@@ -3862,7 +4059,7 @@ INDEX_TEMPLATE = (
           if (!input.files || !input.files.length) return;
           var overlay = document.getElementById('upload-overlay');
           if (overlay) overlay.classList.add('is-visible');
-          input.form.submit();
+          window.bmsSubmitUpload ? window.bmsSubmitUpload(input.form) : input.form.submit();
         });
       });
       // Povratak tipkom "natrag" (bfcache) ne smije ostaviti prekrivni sloj.
@@ -3871,7 +4068,7 @@ INDEX_TEMPLATE = (
         if (overlay) overlay.classList.remove('is-visible');
       });
     </script>
-    <form action="{{ url_for('upload_receipt') }}" method="post" enctype="multipart/form-data" class="panel-form only-desktop">
+    <form action="{{ url_for('upload_receipt') }}" method="post" enctype="multipart/form-data" class="panel-form only-desktop js-resize-submit">
       <label style="align-self:center;">Učitaj jednu ili više (max {{ onedrive_import_limit }}) fotografija računa (PNG/JPG):</label>
       <input type="file" name="image" accept="image/*" multiple />
       <label style="align-self:center;">
@@ -4404,14 +4601,14 @@ DETAIL_TEMPLATE = (
           {% if receipt and receipt.id and not is_new %}
             {% if not has_real_image %}
               <form method="post" action="{{ url_for('attach_image', receipt_id=receipt.id) }}"
-                    enctype="multipart/form-data" style="margin-top:0.75rem;">
+                    enctype="multipart/form-data" class="js-resize-submit" style="margin-top:0.75rem;">
                 <input type="file" name="image" accept="image/*" required
                        style="margin-bottom:0.5rem;" />
                 <button class="button button-primary" type="submit">Pridruži sliku</button>
               </form>
             {% else %}
               <form method="post" action="{{ url_for('attach_image', receipt_id=receipt.id) }}"
-                    enctype="multipart/form-data" style="margin-top:0.75rem;">
+                    enctype="multipart/form-data" class="js-resize-submit" style="margin-top:0.75rem;">
                 <input type="file" name="image" accept="image/*" required
                        style="margin-bottom:0.5rem;" />
                 <button class="button button-secondary" type="submit">Zamijeni sliku</button>

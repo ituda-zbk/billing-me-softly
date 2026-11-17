@@ -30,6 +30,11 @@ MAX_UPLOAD_FILES = int(os.environ.get("MAX_UPLOAD_FILES", "100"))
 
 # --- Obrada slike ---
 DEFAULT_RESIZE_MAX = (800, 1800)  # širina, visina
+# Smanjivanje u pregledniku prije slanja (CLIENT_RESIZE_JS): širina i visina se
+# množe s CLIENT_RESIZE_FACTOR (0.25 = 25 %), ali kraća stranica ne ide ispod
+# CLIENT_RESIZE_MIN_SHORT_SIDE px (npr. 12 MP 4032x3024 -> 1008x756).
+CLIENT_RESIZE_FACTOR = 0.25
+CLIENT_RESIZE_MIN_SHORT_SIDE = 750
 ENABLE_IMAGE_NORMALIZATION = True
 
 # --- UI defaulti ---
