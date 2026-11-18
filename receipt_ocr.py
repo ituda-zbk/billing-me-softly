@@ -671,13 +671,16 @@ def category_month_summary(db_path: str, year: int) -> tuple[dict, List[float]]:
     return summary, monthly_totals
 
 
-# Kategorijske boje složenog grafikona (validirani redoslijed, 7 boja) + neutralna
-# siva za "Ostalo i ostale kategorije". Boju dobiva 7 kategorija s najvećim iznosom
-# kroz SVE godine (bez "Ostalo", koje uvijek ide u sivu skupinu), pa kategorija
-# zadržava boju kad se promijeni godina.
-YEAR_CHART_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6"]
+# Boje složenog grafikona: 8 boja validirane kategorijske palete (dataviz skill).
+# Svaka kategorija dobiva stalno mjesto ("slot") po iznosu kroz SVE godine, pa
+# zadržava boju i kad se promijeni godina. Mjesta 0-7 su pune boje, 8-15 iste
+# boje s kosim crtama (45°), 16+ s crtama na drugu stranu (135°) — kombinirano
+# kodiranje boja × uzorak umjesto izmišljanja 9. boje. "Ostalo" nema mjesto:
+# uvijek ide u sivu skupinu zajedno s kategorijama izvan top 5 u mjesecu.
+YEAR_CHART_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 YEAR_CHART_OTHER_COLOR = "#9aa196"
 FALLBACK_OTHER_CATEGORY = "Ostalo"
+YEAR_CHART_TOP_N = 5
 
 
 def category_overall_totals(db_path: str) -> Dict[str, float]:
@@ -700,19 +703,27 @@ def build_year_chart(
     kategorija. None kad u godini nema ništa."""
     if sum(monthly_totals) <= 0:
         return None
-    ranked = sorted(overall_totals, key=lambda name: overall_totals[name], reverse=True)
-    colored = [name for name in ranked if overall_totals[name] > 0 and name != FALLBACK_OTHER_CATEGORY][: len(YEAR_CHART_COLORS)]
-    color_of = {name: YEAR_CHART_COLORS[i] for i, name in enumerate(colored)}
+    ranked = [
+        name for name in sorted(overall_totals, key=lambda name: overall_totals[name], reverse=True)
+        if name != FALLBACK_OTHER_CATEGORY
+    ]
+    # kategorija koje nema u overall_totals (ne bi se smjelo dogoditi) ide na kraj
+    for name in category_summary:
+        if name not in ranked and name != FALLBACK_OTHER_CATEGORY:
+            ranked.append(name)
+    slot_of = {name: i for i, name in enumerate(ranked)}
     categories = [
-        {"name": name, "values": [round(v, 2) for v in values], "color": color_of.get(name)}
+        {"name": name, "values": [round(v, 2) for v in values], "slot": slot_of.get(name)}
         for name, values in category_summary.items()
         if sum(values) > 0
     ]
     return {
         "totals": [round(v, 2) for v in monthly_totals],
         "categories": categories,
-        "colored_order": colored,
+        "colors": YEAR_CHART_COLORS,
         "other_color": YEAR_CHART_OTHER_COLOR,
+        "other_name": FALLBACK_OTHER_CATEGORY,
+        "top_n": YEAR_CHART_TOP_N,
     }
 
 
@@ -4454,14 +4465,12 @@ INDEX_TEMPLATE = (
     border: 1px solid var(--border);
     border-radius: 6px;
     padding: 1.1rem 1.25rem 0.9rem;
-    margin: 1.5rem 0 0.5rem;
+    margin: 0.75rem 0 1.25rem;
   }
   .year-chart-head {
-    display: flex; flex-wrap: wrap; align-items: baseline;
-    justify-content: space-between; gap: 0.5rem 1.5rem; margin-bottom: 0.9rem;
+    display: flex; flex-wrap: wrap; align-items: center;
+    justify-content: space-between; gap: 0.75rem 1.5rem; margin-bottom: 1rem;
   }
-  .year-chart-head h2 { margin: 0; }
-  .year-chart-year { color: var(--stamp); }
   .year-chart-stats { display: flex; flex-wrap: wrap; gap: 0.4rem 1.75rem; margin: 0; }
   .year-chart-stats dt {
     font-family: var(--font-display); font-size: 0.68rem; letter-spacing: 0.08em;
@@ -4529,6 +4538,7 @@ INDEX_TEMPLATE = (
   .tip-row { display: flex; align-items: center; gap: 0.4rem; font-size: 0.78rem; line-height: 1.45; }
   .tip-name { flex: 1 1 auto; }
   .tip-amount { font-family: var(--font-display); font-variant-numeric: tabular-nums; padding-left: 0.75rem; }
+  .tip-other .tip-name { font-style: italic; }
   .tip-sum { border-top: 1px solid rgba(242, 244, 236, 0.35); margin-top: 0.2rem; padding-top: 0.2rem; font-weight: 600; }
   .tip-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; flex: 0 0 auto; }
   .tip-value { display: block; font-family: var(--font-display); font-weight: 600; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
@@ -4537,7 +4547,7 @@ INDEX_TEMPLATE = (
     flex: 1 1 0; min-width: 0; text-align: center; font-family: var(--font-display);
     font-size: 0.7rem; color: var(--ink-soft); text-transform: uppercase; letter-spacing: 0.04em;
   }
-  .year-chart-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1.25rem; margin: 0 0 1rem; }
+  .year-chart-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1.25rem; }
   .yc-segmented { display: inline-flex; border: 1px solid var(--ink); border-radius: 4px; overflow: hidden; }
   .yc-segmented button {
     font-family: var(--font-display); font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase;
@@ -4558,7 +4568,8 @@ INDEX_TEMPLATE = (
   .yc-legend-item:disabled { cursor: help; color: var(--ink-soft); }
   @media (max-width: 600px) {
     .year-chart { padding: 0.9rem 0.8rem 0.75rem; margin-top: 1rem; }
-    .year-chart-controls { gap: 0.5rem; }
+    .year-chart-controls { gap: 0.5rem; width: 100%; }
+    .yc-select span { flex: 0 0 auto; }
     .yc-segmented { width: 100%; }
     .yc-segmented button { flex: 1 1 0; }
     .yc-select { width: 100%; }
@@ -4751,17 +4762,31 @@ INDEX_TEMPLATE = (
        Načini: Ukupno | Po kategorijama (složeno, 7 boja + "Ostale kategorije") |
        jedna kategorija (izbornik ili klik na legendu). Crta ga JS iz JSON-a
        (year-chart-data); odabir se pamti u localStorage. #}
+    {# Naslov "Pregled kategorija po godini" s izborom godine stoji iznad grafikona;
+       tablica (desktop) i mjesečne kartice (mobitel) su ispod grafikona. #}
+    {% if category_summary %}
+      <h2 id="categories-section">Pregled kategorija po godini
+        {% if available_years and available_years|length > 1 %}
+          <form method="get"
+                action="{{ url_for('index') }}#categories-section"
+                style="display:inline;">
+            <select name="year" onchange="this.form.submit()">
+              {% for year in available_years %}
+                <option value="{{ year }}" {% if year == current_year %}selected{% endif %}>{{ year }}</option>
+              {% endfor %}
+            </select>
+            <input type="hidden" name="sort" value="{{ sort_by }}" />
+            <input type="hidden" name="dir" value="{{ direction }}" />
+          </form>
+        {% else %}
+          ({{ current_year }})
+        {% endif %}
+      </h2>
+    {% endif %}
     {% if year_chart %}
-      <section class="year-chart" id="year-chart" aria-labelledby="year-chart-title">
+      <section class="year-chart" id="year-chart" aria-label="Potrošnja po mjesecima {{ current_year }}">
         <div class="year-chart-head">
-          <h2 id="year-chart-title"><span id="year-chart-heading">Ukupno po mjesecima</span> <span class="year-chart-year">{{ current_year }}</span></h2>
-          <dl class="year-chart-stats">
-            <div><dt>Ukupno</dt><dd id="yc-stat-total"></dd></div>
-            <div><dt>Prosjek / mj.</dt><dd id="yc-stat-avg"></dd></div>
-            <div><dt>Najviše</dt><dd id="yc-stat-peak"></dd></div>
-          </dl>
-        </div>
-        <div class="year-chart-controls">
+          <div class="year-chart-controls">
           <div class="yc-segmented" role="group" aria-label="Prikaz grafikona">
             <button type="button" data-mode="total">Ukupno</button>
             <button type="button" data-mode="stack">Po kategorijama</button>
@@ -4773,6 +4798,12 @@ INDEX_TEMPLATE = (
               {% for cat in year_chart.categories %}<option value="{{ cat.name }}">{{ cat.name }}</option>{% endfor %}
             </select>
           </label>
+          </div>
+          <dl class="year-chart-stats">
+            <div><dt>Ukupno</dt><dd id="yc-stat-total"></dd></div>
+            <div><dt>Prosjek / mj.</dt><dd id="yc-stat-avg"></dd></div>
+            <div><dt>Najviše</dt><dd id="yc-stat-peak"></dd></div>
+          </dl>
         </div>
         <div class="year-chart-body">
           <div class="year-chart-yaxis" id="yc-yaxis" aria-hidden="true"></div>
@@ -4819,40 +4850,52 @@ INDEX_TEMPLATE = (
           return node;
         }
 
-        // Serije za složeni prikaz: obojene kategorije (stalni redoslijed), pa "Ostale kategorije".
-        function stackSeries() {
-          var series = [];
-          data.colored_order.forEach(function (name) {
-            if (byName[name]) series.push({ name: name, color: byName[name].color, values: byName[name].values });
-          });
-          var rest = [0,0,0,0,0,0,0,0,0,0,0,0], restNames = [];
-          data.categories.forEach(function (c) {
-            if (c.color) return;
-            restNames.push(c.name);
-            c.values.forEach(function (v, i) { rest[i] += v; });
-          });
-          if (restNames.length) series.push({ name: restNames.indexOf('Ostalo') >= 0 ? 'Ostalo i ostale kategorije' : 'Ostale kategorije', color: data.other_color, values: rest, other: restNames });
-          return series;
+        // Boja + uzorak po stalnom mjestu kategorije (vidi YEAR_CHART_COLORS).
+        function fillFor(slot) {
+          if (slot === null || slot === undefined) return data.other_color;
+          var color = data.colors[slot % data.colors.length];
+          var tier = Math.floor(slot / data.colors.length);
+          if (tier === 0) return color;
+          var angle = tier === 1 ? 45 : 135;
+          return 'repeating-linear-gradient(' + angle + 'deg, ' + color + ' 0 4px, rgba(255,255,255,0.75) 4px 6px)';
+        }
+        var OTHER_LABEL = 'Ostale kategorije';
+
+        // Složeni prikaz: za SVAKI mjesec top N kategorija tog mjeseca (bez "Ostalo"),
+        // ostatak u sivu "Ostale kategorije". Segmenti odozdo: najveći prvi, siva na vrhu.
+        function stackMonths() {
+          var months = [], legendSet = {};
+          for (var mi = 0; mi < 12; mi++) {
+            var cand = data.categories
+              .filter(function (c) { return c.values[mi] > 0 && c.name !== data.other_name; })
+              .sort(function (a, b) { return b.values[mi] - a.values[mi]; });
+            var top = cand.slice(0, data.top_n);
+            var parts = top.map(function (c) {
+              legendSet[c.name] = c;
+              return { name: c.name, fill: fillFor(c.slot), value: c.values[mi] };
+            });
+            var topSum = parts.reduce(function (a, p) { return a + p.value; }, 0);
+            var rest = Math.max(0, data.totals[mi] - topSum);
+            if (rest > 0.004) parts.push({ name: OTHER_LABEL, fill: data.other_color, value: rest, other: true });
+            months.push(parts);
+          }
+          var legendCats = Object.keys(legendSet).map(function (k) { return legendSet[k]; })
+            .sort(function (a, b) { return a.slot - b.slot; });
+          return { months: months, legend: legendCats };
         }
 
         function render() {
-          var series, values, heading;
-          if (state.mode === 'cat') {
-            var c = byName[state.cat];
-            series = [{ name: c.name, color: null, values: c.values }];
-            heading = c.name + ' po mjesecima';
-          } else if (state.mode === 'stack') {
-            series = stackSeries();
-            heading = 'Po kategorijama';
+          var values, monthParts, stack = null;
+          if (state.mode === 'stack') {
+            stack = stackMonths();
+            monthParts = stack.months;
+            values = data.totals.slice();
           } else {
-            series = [{ name: 'Ukupno', color: null, values: data.totals }];
-            heading = 'Ukupno po mjesecima';
+            values = state.mode === 'cat' ? byName[state.cat].values.slice() : data.totals.slice();
+            monthParts = values.map(function (v) { return v > 0 ? [{ name: '', fill: null, value: v }] : []; });
           }
-          values = [0,0,0,0,0,0,0,0,0,0,0,0];
-          series.forEach(function (s) { s.values.forEach(function (v, i) { values[i] += v; }); });
 
           // zaglavlje
-          $('year-chart-heading').textContent = heading;
           var total = values.reduce(function (a, b) { return a + b; }, 0);
           var withData = values.filter(function (v) { return v > 0; });
           var peak = Math.max.apply(null, values);
@@ -4881,11 +4924,11 @@ INDEX_TEMPLATE = (
             col.setAttribute('aria-label', data.months[mi] + ' ' + data.year + ': ' + money(monthTotal));
             var bar = el('span', 'year-chart-bar');
             bar.style.height = (100 * monthTotal / scale) + '%';
-            var parts = series.filter(function (s) { return s.values[mi] > 0; });
-            parts.forEach(function (s, pi) {
+            var parts = monthParts[mi];
+            parts.forEach(function (part, pi) {
               var seg = el('span', 'year-chart-seg' + (pi === parts.length - 1 ? ' is-top' : ''));
-              seg.style.flexGrow = s.values[mi];
-              if (s.color) seg.style.background = s.color;
+              seg.style.flexGrow = part.value;
+              if (part.fill) seg.style.background = part.fill;
               bar.appendChild(seg);
             });
             // oblačić
@@ -4894,12 +4937,12 @@ INDEX_TEMPLATE = (
             tip.appendChild(el('span', 'tip-month', data.months[mi] + ' ' + data.year));
             if (state.mode === 'stack' && parts.length) {
               var list = el('span', 'tip-list');
-              parts.slice().reverse().forEach(function (s) {
-                var row = el('span', 'tip-row');
-                var sw = el('span', 'tip-swatch'); sw.style.background = s.color;
+              parts.forEach(function (part) {
+                var row = el('span', 'tip-row' + (part.other ? ' tip-other' : ''));
+                var sw = el('span', 'tip-swatch'); sw.style.background = part.fill;
                 row.appendChild(sw);
-                row.appendChild(el('span', 'tip-name', s.name));
-                row.appendChild(el('span', 'tip-amount', money(s.values[mi])));
+                row.appendChild(el('span', 'tip-name', part.name));
+                row.appendChild(el('span', 'tip-amount', money(part.value)));
                 list.appendChild(row);
               });
               tip.appendChild(list);
@@ -4925,19 +4968,21 @@ INDEX_TEMPLATE = (
           legend.innerHTML = '';
           legend.hidden = state.mode !== 'stack';
           if (state.mode === 'stack') {
-            series.forEach(function (s) {
+            var entries = stack.legend.map(function (c) { return { name: c.name, fill: fillFor(c.slot) }; });
+            entries.push({ name: OTHER_LABEL, fill: data.other_color, other: true });
+            entries.forEach(function (entry) {
               var item = el('li');
               var btn = el('button', 'yc-legend-item');
               btn.type = 'button';
-              var sw = el('span', 'tip-swatch'); sw.style.background = s.color;
+              var sw = el('span', 'tip-swatch'); sw.style.background = entry.fill;
               btn.appendChild(sw);
-              btn.appendChild(el('span', null, s.name));
-              if (s.other) {
-                btn.title = s.other.join(', ');
+              btn.appendChild(el('span', null, entry.name));
+              if (entry.other) {
+                btn.title = 'Sve kategorije izvan top ' + data.top_n + ' u pojedinom mjesecu (uključujući "' + data.other_name + '")';
                 btn.disabled = true;
               } else {
-                btn.title = 'Prikaži samo: ' + s.name;
-                btn.addEventListener('click', function () { setState({ mode: 'cat', cat: s.name }); });
+                btn.title = 'Prikaži samo: ' + entry.name;
+                btn.addEventListener('click', function () { setState({ mode: 'cat', cat: entry.name }); });
               }
               item.appendChild(btn);
               legend.appendChild(item);
@@ -4974,23 +5019,6 @@ INDEX_TEMPLATE = (
     {% endif %}
 
     {% if category_summary %}
-      <h2 id="categories-section">Pregled kategorija po godini
-        {% if available_years and available_years|length > 1 %}
-          <form method="get"
-                action="{{ url_for('index') }}#categories-section"
-                style="display:inline;">
-            <select name="year" onchange="this.form.submit()">
-              {% for year in available_years %}
-                <option value="{{ year }}" {% if year == current_year %}selected{% endif %}>{{ year }}</option>
-              {% endfor %}
-            </select>
-            <input type="hidden" name="sort" value="{{ sort_by }}" />
-            <input type="hidden" name="dir" value="{{ direction }}" />
-          </form>
-        {% else %}
-          ({{ current_year }})
-        {% endif %}
-      </h2>
       <table class="only-desktop">
         <thead>
           <tr>
