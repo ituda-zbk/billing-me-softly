@@ -1701,7 +1701,29 @@ def _run_batch_in_background(
     except Exception as exc:
         log_progress(f"Batch {batch_id} neočekivano pukao: {exc}")
         processed_entries, batch_errors = [], [str(exc)]
+    _remove_unprocessed_uploads(jobs, processed_entries)
     _finish_batch(batch_id, processed_entries, batch_errors)
+
+
+def _remove_unprocessed_uploads(
+    jobs: List[tuple[str, Optional[str], Optional[str]]], processed_entries: List[dict]
+) -> None:
+    """Slika ostaje u uploads/ samo ako je OCR uspio.
+
+    Neuspjela slika (kvota, timeout, nečitljiva) se briše iz uploads/; izvornik
+    (mrežno mjesto / OneDrive) ostaje netaknut pa se može ponovno uvesti, a
+    učitavanje s mobitela/PC-a treba ponoviti. Pazi na HEIC/TIFF -> .jpg
+    konverziju u ensure_gemini_compatible_image(): briše se i ta varijanta."""
+    kept = {os.path.abspath(entry.get("image_path") or "") for entry in processed_entries}
+    for temp_path, _source, _hash in jobs:
+        candidates = {os.path.abspath(temp_path), os.path.abspath(os.path.splitext(temp_path)[0] + ".jpg")}
+        for path in candidates - kept:
+            if os.path.isfile(path) and os.path.dirname(path) == os.path.abspath(UPLOAD_DIR):
+                try:
+                    os.remove(path)
+                    log_progress(f"Neobrađena slika obrisana iz uploads/: {os.path.basename(path)}")
+                except OSError as exc:
+                    log_progress(f"Ne mogu obrisati neobrađenu sliku '{path}': {exc}")
 
 
 def _start_batch_or_redirect(
@@ -1759,10 +1781,14 @@ def _delete_onedrive_source(source_path: str) -> None:
 def batch_failure_message(batch_errors: List[str], image_count: int, stored_verb: str) -> str:
     """Poruka za korisnika kad nijedna slika iz batcha nije obrađena."""
     if any("dnevna kvota" in error for error in batch_errors):
+        where = (
+            "Slike nisu spremljene; ponovno ih učitaj"
+            if stored_verb == "spremljeno"
+            else "Slike su ostale na mrežnom mjestu; ponovi uvoz"
+        )
         return (
-            f"Iscrpljena dnevna Gemini kvota. {image_count} slika je {stored_verb} "
-            f"u uploads/ ali nije obrađeno. Pokušaj ponovno nakon resetiranja kvote "
-            f"(~09:00 hrvatskog vremena)."
+            f"Iscrpljena dnevna Gemini kvota — {image_count} slika nije obrađeno. "
+            f"{where} nakon resetiranja kvote (~09:00 hrvatskog vremena)."
         )
     if batch_errors:
         return "Nijedna slika nije uspješno obrađena. Greške: " + "; ".join(batch_errors)
