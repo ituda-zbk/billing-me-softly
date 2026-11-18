@@ -671,49 +671,25 @@ def category_month_summary(db_path: str, year: int) -> tuple[dict, List[float]]:
     return summary, monthly_totals
 
 
-# Boje složenog grafikona: 8 boja validirane kategorijske palete (dataviz skill).
-# Svaka kategorija dobiva stalno mjesto ("slot") po iznosu kroz SVE godine, pa
-# zadržava boju i kad se promijeni godina. Mjesta 0-7 su pune boje, 8-15 iste
-# boje s kosim crtama (45°), 16+ s crtama na drugu stranu (135°) — kombinirano
-# kodiranje boja × uzorak umjesto izmišljanja 9. boje. "Ostalo" nema mjesto:
-# uvijek ide u sivu skupinu zajedno s kategorijama izvan top 5 u mjesecu.
-YEAR_CHART_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
+# Boje složenog grafikona: prvih 5 boja validirane kategorijske palete (dataviz
+# skill), dodijeljene po RANGU unutar mjeseca (najveća kategorija mjeseca = prva
+# boja, ...). Ista kategorija može u različitim mjesecima imati različitu boju —
+# namjerno: koja je koja kaže oblačić na hover/dodir. "Ostalo" i sve izvan top 5
+# idu u sivu "Ostale kategorije".
+YEAR_CHART_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4"]
 YEAR_CHART_OTHER_COLOR = "#9aa196"
 FALLBACK_OTHER_CATEGORY = "Ostalo"
-YEAR_CHART_TOP_N = 5
+YEAR_CHART_TOP_N = len(YEAR_CHART_COLORS)
 
 
-def category_overall_totals(db_path: str) -> Dict[str, float]:
-    conn = get_db_connection(db_path)
-    try:
-        rows = conn.execute(
-            "SELECT COALESCE(category, 'Ostalo') AS category, SUM(total_price) AS total "
-            "FROM receipt_items GROUP BY COALESCE(category, 'Ostalo')"
-        ).fetchall()
-    finally:
-        conn.close()
-    return {row["category"]: float(row["total"] or 0.0) for row in rows}
-
-
-def build_year_chart(
-    monthly_totals: List[float], category_summary: Dict[str, List[float]], overall_totals: Dict[str, float]
-) -> Optional[dict]:
+def build_year_chart(monthly_totals: List[float], category_summary: Dict[str, List[float]]) -> Optional[dict]:
     """Podaci za grafikon "Po mjesecima" na dashboardu (odabrana godina). Crta ga
     JS u pregledniku u tri načina: ukupno, složeno po kategorijama, jedna
     kategorija. None kad u godini nema ništa."""
     if sum(monthly_totals) <= 0:
         return None
-    ranked = [
-        name for name in sorted(overall_totals, key=lambda name: overall_totals[name], reverse=True)
-        if name != FALLBACK_OTHER_CATEGORY
-    ]
-    # kategorija koje nema u overall_totals (ne bi se smjelo dogoditi) ide na kraj
-    for name in category_summary:
-        if name not in ranked and name != FALLBACK_OTHER_CATEGORY:
-            ranked.append(name)
-    slot_of = {name: i for i, name in enumerate(ranked)}
     categories = [
-        {"name": name, "values": [round(v, 2) for v in values], "slot": slot_of.get(name)}
+        {"name": name, "values": [round(v, 2) for v in values]}
         for name, values in category_summary.items()
         if sum(values) > 0
     ]
@@ -2422,7 +2398,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
 
         return render_template_string(
             INDEX_TEMPLATE,
-            year_chart=build_year_chart(monthly_totals, category_summary, category_overall_totals(db_path)),
+            year_chart=build_year_chart(monthly_totals, category_summary),
             month_short=["Sij", "Velj", "Ožu", "Tra", "Svi", "Lip", "Srp", "Kol", "Ruj", "Lis", "Stu", "Pro"],
             receipts=receipts,
             item_previews=fetch_item_previews(db_path, [row["id"] for row in receipts]),
@@ -4548,24 +4524,19 @@ INDEX_TEMPLATE = (
     font-size: 0.7rem; color: var(--ink-soft); text-transform: uppercase; letter-spacing: 0.04em;
   }
   .year-chart-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1.25rem; }
-  .yc-segmented { display: inline-flex; border: 1px solid var(--ink); border-radius: 4px; overflow: hidden; }
+  .yc-segmented { display: inline-flex; height: 2.1rem; border: 1px solid var(--ink); border-radius: 4px; overflow: hidden; }
   .yc-segmented button {
     font-family: var(--font-display); font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase;
     background: var(--paper-card); color: var(--ink); border: 0; padding: 0.45rem 0.85rem; cursor: pointer;
   }
   .yc-segmented button + button { border-left: 1px solid var(--ink); }
   .yc-segmented button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
-  .yc-select { display: inline-flex; align-items: center; gap: 0.5rem; }
+  /* globalno label ima flex-direction: column — ovdje oznaka stoji lijevo od izbornika, u ravnini s gumbima */
+  .yc-select { display: inline-flex; flex-direction: row; align-items: center; gap: 0.6rem; margin: 0; }
+  .yc-select select { margin: 0; height: 2.1rem; padding: 0 0.6rem; font-size: 0.85rem; }
   .yc-select span {
     font-family: var(--font-display); font-size: 0.68rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-soft);
   }
-  .year-chart-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; margin: 0.85rem 0 0; padding: 0; }
-  .yc-legend-item {
-    display: inline-flex; align-items: center; gap: 0.4rem; background: none; border: 0; padding: 0.15rem 0;
-    font: inherit; font-size: 0.82rem; color: var(--ink); cursor: pointer;
-  }
-  .yc-legend-item:hover:not(:disabled) span:last-child { text-decoration: underline; }
-  .yc-legend-item:disabled { cursor: help; color: var(--ink-soft); }
   @media (max-width: 600px) {
     .year-chart { padding: 0.9rem 0.8rem 0.75rem; margin-top: 1rem; }
     .year-chart-controls { gap: 0.5rem; width: 100%; }
@@ -4759,8 +4730,8 @@ INDEX_TEMPLATE = (
     </script>
 
     {# Grafikon po mjesecima odabrane godine (isti ?year= kao pregled kategorija).
-       Načini: Ukupno | Po kategorijama (složeno, 7 boja + "Ostale kategorije") |
-       jedna kategorija (izbornik ili klik na legendu). Crta ga JS iz JSON-a
+       Načini: Ukupno | Po kategorijama (složeno: top 5 svakog mjeseca + "Ostale
+       kategorije", boje po rangu u mjesecu, bez legende — oblačić) | jedna kategorija. Crta ga JS iz JSON-a
        (year-chart-data); odabir se pamti u localStorage. #}
     {# Naslov "Pregled kategorija po godini" s izborom godine stoji iznad grafikona;
        tablica (desktop) i mjesečne kartice (mobitel) su ispod grafikona. #}
@@ -4816,7 +4787,6 @@ INDEX_TEMPLATE = (
             {% for label in month_short %}<span>{{ label }}</span>{% endfor %}
           </div>
         </div>
-        <ul class="year-chart-legend" id="yc-legend" hidden></ul>
       </section>
       <script type="application/json" id="year-chart-data">{{ dict(year_chart, year=current_year, currency=(' kn' if current_year < 2023 else ' €'), months=month_names)|tojson }}</script>
       <script>
@@ -4832,7 +4802,7 @@ INDEX_TEMPLATE = (
 
         var $ = function (id) { return document.getElementById(id); };
         var cols = $('yc-cols'), grid = $('yc-grid'), yaxis = $('yc-yaxis'), avgLine = $('yc-avg');
-        var legend = $('yc-legend'), select = $('yc-category');
+        var select = $('yc-category');
         var buttons = document.querySelectorAll('.yc-segmented button');
 
         function money(v) { return v.toFixed(2).replace('.', ',') + data.currency; }
@@ -4850,45 +4820,33 @@ INDEX_TEMPLATE = (
           return node;
         }
 
-        // Boja + uzorak po stalnom mjestu kategorije (vidi YEAR_CHART_COLORS).
-        function fillFor(slot) {
-          if (slot === null || slot === undefined) return data.other_color;
-          var color = data.colors[slot % data.colors.length];
-          var tier = Math.floor(slot / data.colors.length);
-          if (tier === 0) return color;
-          var angle = tier === 1 ? 45 : 135;
-          return 'repeating-linear-gradient(' + angle + 'deg, ' + color + ' 0 4px, rgba(255,255,255,0.75) 4px 6px)';
-        }
         var OTHER_LABEL = 'Ostale kategorije';
 
         // Složeni prikaz: za SVAKI mjesec top N kategorija tog mjeseca (bez "Ostalo"),
         // ostatak u sivu "Ostale kategorije". Segmenti odozdo: najveći prvi, siva na vrhu.
+        // Boja po rangu u mjesecu, ne po kategoriji (koja je koja: oblačić).
         function stackMonths() {
-          var months = [], legendSet = {};
+          var months = [];
           for (var mi = 0; mi < 12; mi++) {
             var cand = data.categories
               .filter(function (c) { return c.values[mi] > 0 && c.name !== data.other_name; })
               .sort(function (a, b) { return b.values[mi] - a.values[mi]; });
             var top = cand.slice(0, data.top_n);
-            var parts = top.map(function (c) {
-              legendSet[c.name] = c;
-              return { name: c.name, fill: fillFor(c.slot), value: c.values[mi] };
+            var parts = top.map(function (c, rank) {
+              return { name: c.name, fill: data.colors[rank], value: c.values[mi] };
             });
             var topSum = parts.reduce(function (a, p) { return a + p.value; }, 0);
             var rest = Math.max(0, data.totals[mi] - topSum);
             if (rest > 0.004) parts.push({ name: OTHER_LABEL, fill: data.other_color, value: rest, other: true });
             months.push(parts);
           }
-          var legendCats = Object.keys(legendSet).map(function (k) { return legendSet[k]; })
-            .sort(function (a, b) { return a.slot - b.slot; });
-          return { months: months, legend: legendCats };
+          return months;
         }
 
         function render() {
-          var values, monthParts, stack = null;
+          var values, monthParts;
           if (state.mode === 'stack') {
-            stack = stackMonths();
-            monthParts = stack.months;
+            monthParts = stackMonths();
             values = data.totals.slice();
           } else {
             values = state.mode === 'cat' ? byName[state.cat].values.slice() : data.totals.slice();
@@ -4963,31 +4921,6 @@ INDEX_TEMPLATE = (
             });
             cols.appendChild(col);
           });
-
-          // legenda (samo složeni prikaz); klik izolira kategoriju
-          legend.innerHTML = '';
-          legend.hidden = state.mode !== 'stack';
-          if (state.mode === 'stack') {
-            var entries = stack.legend.map(function (c) { return { name: c.name, fill: fillFor(c.slot) }; });
-            entries.push({ name: OTHER_LABEL, fill: data.other_color, other: true });
-            entries.forEach(function (entry) {
-              var item = el('li');
-              var btn = el('button', 'yc-legend-item');
-              btn.type = 'button';
-              var sw = el('span', 'tip-swatch'); sw.style.background = entry.fill;
-              btn.appendChild(sw);
-              btn.appendChild(el('span', null, entry.name));
-              if (entry.other) {
-                btn.title = 'Sve kategorije izvan top ' + data.top_n + ' u pojedinom mjesecu (uključujući "' + data.other_name + '")';
-                btn.disabled = true;
-              } else {
-                btn.title = 'Prikaži samo: ' + entry.name;
-                btn.addEventListener('click', function () { setState({ mode: 'cat', cat: entry.name }); });
-              }
-              item.appendChild(btn);
-              legend.appendChild(item);
-            });
-          }
 
           // kontrole
           Array.prototype.forEach.call(buttons, function (b) {
