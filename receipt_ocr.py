@@ -8,6 +8,7 @@ from collections import deque
 import hashlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
+import math
 import os
 import re
 import sqlite3
@@ -668,6 +669,32 @@ def category_month_summary(db_path: str, year: int) -> tuple[dict, List[float]]:
         for idx, value in enumerate(values):
             monthly_totals[idx] += value
     return summary, monthly_totals
+
+
+def build_year_chart(monthly_totals: List[float]) -> Optional[dict]:
+    """Podaci za grafikon "Ukupno po mjesecima" na dashboardu (svi troškovi,
+    sve kategorije, odabrana godina). Visine stupaca su postotci od "lijepog"
+    vrha skale (1; 1,2; 1,5; 2; 2,5; 3; 4; 5; 6; 8 x 10^n), pa su crte mreže
+    (pola i vrh skale) na okruglim iznosima.
+    None kad u godini nema ništa."""
+    total = sum(monthly_totals)
+    if total <= 0:
+        return None
+    peak = max(monthly_totals)
+    exponent = 10 ** math.floor(math.log10(peak))
+    scale_max = next(m * exponent for m in (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10) if m * exponent >= peak)
+    months_with_data = [value for value in monthly_totals if value > 0]
+    average = total / len(months_with_data)
+    return {
+        "total": total,
+        "average": average,
+        "months_with_data": len(months_with_data),
+        "peak_index": monthly_totals.index(peak),
+        "scale_max": scale_max,
+        "ticks": [scale_max / 2, scale_max],
+        "average_pct": round(100 * average / scale_max, 2),
+        "heights": [round(100 * value / scale_max, 2) for value in monthly_totals],
+    }
 
 
 def fetch_category_items_for_month(
@@ -2365,6 +2392,8 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
 
         return render_template_string(
             INDEX_TEMPLATE,
+            year_chart=build_year_chart(monthly_totals),
+            month_short=["Sij", "Velj", "Ožu", "Tra", "Svi", "Lip", "Srp", "Kol", "Ruj", "Lis", "Stu", "Pro"],
             receipts=receipts,
             item_previews=fetch_item_previews(db_path, [row["id"] for row in receipts]),
             error_message=request.args.get("error"),
@@ -4400,6 +4429,91 @@ INDEX_TEMPLATE = (
   .capture-manual { margin-top: 0.6rem; }
   .capture-manual .button { width: 100%; }
 
+  /* --- Grafikon "Ukupno po mjesecima" (iznad pregleda kategorija) --- */
+  .year-chart {
+    background: var(--paper-card);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 1.1rem 1.25rem 0.9rem;
+    margin: 1.5rem 0 0.5rem;
+  }
+  .year-chart-head {
+    display: flex; flex-wrap: wrap; align-items: baseline;
+    justify-content: space-between; gap: 0.5rem 1.5rem; margin-bottom: 0.9rem;
+  }
+  .year-chart-head h2 { margin: 0; }
+  .year-chart-year { color: var(--stamp); }
+  .year-chart-stats { display: flex; flex-wrap: wrap; gap: 0.4rem 1.75rem; margin: 0; }
+  .year-chart-stats dt {
+    font-family: var(--font-display); font-size: 0.68rem; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--ink-soft);
+  }
+  .year-chart-stats dd {
+    margin: 0.1rem 0 0; font-family: var(--font-display); font-weight: 600;
+    font-size: 1.05rem; color: var(--ink); font-variant-numeric: tabular-nums;
+  }
+  .year-chart-body {
+    display: grid; grid-template-columns: auto 1fr; grid-template-rows: 200px auto;
+    column-gap: 0.6rem;
+  }
+  .year-chart-yaxis { position: relative; min-width: 2.6rem; }
+  .year-chart-yaxis span {
+    position: absolute; right: 0; transform: translateY(50%);
+    font-family: var(--font-display); font-size: 0.7rem; color: var(--ink-soft);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .year-chart-plot { position: relative; border-bottom: 1px solid var(--ink); }
+  .year-chart-grid { position: absolute; left: 0; right: 0; border-top: 1px solid var(--ledger-stripe-hover); }
+  .year-chart-avg { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--stamp); z-index: 1; pointer-events: none; }
+  .year-chart-avg span {
+    position: absolute; right: 0; bottom: 2px; font-family: var(--font-display);
+    font-size: 0.66rem; letter-spacing: 0.06em; text-transform: uppercase;
+    color: var(--stamp); background: var(--paper-card); padding: 0 0.25rem;
+  }
+  .year-chart-cols { position: absolute; inset: 0; display: flex; gap: 6px; padding: 0 4px; }
+  .year-chart-col {
+    position: relative; flex: 1 1 0; min-width: 0; height: 100%;
+    display: flex; align-items: flex-end; justify-content: center;
+    background: none; border: 0; padding: 0; margin: 0; cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .year-chart-col.is-empty .year-chart-bar { background: transparent; min-height: 0; }
+  .year-chart-bar {
+    position: relative; display: block; width: 100%; max-width: 44px; min-height: 2px;
+    background: var(--ink); border-radius: 4px 4px 0 0; transition: background 0.12s;
+  }
+  .year-chart-col:hover .year-chart-bar,
+  .year-chart-col:focus-visible .year-chart-bar,
+  .year-chart-col.is-active .year-chart-bar { background: var(--stamp); }
+  .year-chart-col:focus-visible { outline: 2px solid var(--stamp); outline-offset: 2px; }
+  .year-chart-tip {
+    display: none; position: absolute; bottom: calc(100% + 6px); left: 50%;
+    transform: translateX(-50%); z-index: 3; white-space: nowrap;
+    background: var(--ink); color: var(--paper); border-radius: 4px;
+    padding: 0.35rem 0.55rem; text-align: left; pointer-events: none;
+    box-shadow: 0 2px 6px rgba(28, 38, 32, 0.25);
+  }
+  .year-chart-col.tip-left .year-chart-tip { left: 0; transform: none; }
+  .year-chart-col.tip-right .year-chart-tip { left: auto; right: 0; transform: none; }
+  .year-chart-col:hover .year-chart-tip,
+  .year-chart-col:focus-visible .year-chart-tip,
+  .year-chart-col.is-active .year-chart-tip { display: block; }
+  .tip-month { display: block; font-family: var(--font-display); font-size: 0.66rem; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.8; }
+  .tip-value { display: block; font-family: var(--font-display); font-weight: 600; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+  .year-chart-xaxis { grid-column: 2; display: flex; gap: 6px; padding: 0.35rem 4px 0; }
+  .year-chart-xaxis span {
+    flex: 1 1 0; min-width: 0; text-align: center; font-family: var(--font-display);
+    font-size: 0.7rem; color: var(--ink-soft); text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  @media (max-width: 600px) {
+    .year-chart { padding: 0.9rem 0.8rem 0.75rem; margin-top: 1rem; }
+    .year-chart-stats { gap: 0.3rem 1.1rem; }
+    .year-chart-stats dd { font-size: 0.95rem; }
+    .year-chart-body { grid-template-rows: 150px auto; column-gap: 0.4rem; }
+    .year-chart-yaxis { min-width: 2.1rem; }
+    .year-chart-yaxis span, .year-chart-xaxis span { font-size: 0.6rem; letter-spacing: 0; }
+    .year-chart-cols, .year-chart-xaxis { gap: 3px; padding-left: 2px; padding-right: 2px; }
+  }
   .month-card {
     background: var(--paper-card);
     border: 1px solid var(--border);
@@ -4575,6 +4689,74 @@ INDEX_TEMPLATE = (
         if (overlay) overlay.classList.remove('is-visible');
       });
     </script>
+
+    {# Grafikon: ukupna potrošnja (sve kategorije) po mjesecima odabrane godine.
+       Godina dolazi iz istog ?year= kao "Pregled kategorija po godini". Jedna
+       serija -> bez legende; iznos mjeseca u oblačiću na hover/dodir. #}
+    {% if year_chart %}
+      {% set cur = ' kn' if current_year < 2023 else ' €' %}
+      <section class="year-chart" id="year-chart" aria-labelledby="year-chart-title">
+        <div class="year-chart-head">
+          <h2 id="year-chart-title">Ukupno po mjesecima <span class="year-chart-year">{{ current_year }}</span></h2>
+          <dl class="year-chart-stats">
+            <div><dt>Ukupno</dt><dd>{{ ("%.2f"|format(year_chart.total)).replace(".", ",") }}{{ cur }}</dd></div>
+            <div><dt>Prosjek / mj.</dt><dd>{{ ("%.2f"|format(year_chart.average)).replace(".", ",") }}{{ cur }}</dd></div>
+            <div><dt>Najviše</dt><dd>{{ month_names[year_chart.peak_index] }}</dd></div>
+          </dl>
+        </div>
+        <div class="year-chart-body">
+          <div class="year-chart-yaxis" aria-hidden="true">
+            {% for tick in year_chart.ticks|reverse %}
+              <span style="bottom: {{ (100 * tick / year_chart.scale_max)|round(2) }}%">{{ "{:,.0f}".format(tick).replace(",", ".") }}</span>
+            {% endfor %}
+            <span style="bottom: 0">0</span>
+          </div>
+          <div class="year-chart-plot">
+            {% for tick in year_chart.ticks %}
+              <div class="year-chart-grid" style="bottom: {{ (100 * tick / year_chart.scale_max)|round(2) }}%"></div>
+            {% endfor %}
+            {% if year_chart.months_with_data > 1 %}
+              <div class="year-chart-avg" style="bottom: {{ year_chart.average_pct }}%"><span>prosjek</span></div>
+            {% endif %}
+            <div class="year-chart-cols">
+              {% for value in monthly_totals %}
+                {% set mi = loop.index0 %}
+                <button type="button"
+                        class="year-chart-col{% if mi < 2 %} tip-left{% elif mi > 9 %} tip-right{% endif %}{% if value <= 0 %} is-empty{% endif %}"
+                        aria-label="{{ month_names[mi] }} {{ current_year }}: {{ ("%.2f"|format(value)).replace(".", ",") }}{{ cur }}">
+                  <span class="year-chart-bar" style="height: {{ year_chart.heights[mi] }}%">
+                    <span class="year-chart-tip" role="tooltip">
+                      <span class="tip-month">{{ month_names[mi] }} {{ current_year }}</span>
+                      <span class="tip-value">{{ ("%.2f"|format(value)).replace(".", ",") }}{{ cur }}</span>
+                    </span>
+                  </span>
+                </button>
+              {% endfor %}
+            </div>
+          </div>
+          <div class="year-chart-xaxis" aria-hidden="true">
+            {% for label in month_short %}<span>{{ label }}</span>{% endfor %}
+          </div>
+        </div>
+      </section>
+      <script>
+        // Dodir na mobitelu nema hover: dodir stupca prikaže/sakrije njegov oblačić.
+        (function () {
+          var cols = document.querySelectorAll('.year-chart-col');
+          cols.forEach(function (col) {
+            col.addEventListener('click', function () {
+              var wasActive = col.classList.contains('is-active');
+              cols.forEach(function (c) { c.classList.remove('is-active'); });
+              if (!wasActive) col.classList.add('is-active');
+            });
+          });
+          document.addEventListener('click', function (event) {
+            if (!event.target.closest || event.target.closest('.year-chart-col')) return;
+            cols.forEach(function (c) { c.classList.remove('is-active'); });
+          });
+        })();
+      </script>
+    {% endif %}
 
     {% if category_summary %}
       <h2 id="categories-section">Pregled kategorija po godini
