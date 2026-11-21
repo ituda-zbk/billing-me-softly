@@ -15,12 +15,14 @@
 ## Features
 
 - **OCR with Gemini Vision.** Extracts line items, quantities, prices, date, time and total from receipt photos (PNG, JPG, WebP, HEIC, TIFF) and assigns each item one of 19 expense categories. Receipts that print the same date in several formats (e.g. `14.09.26` in the fiscal part and `26/09/14` on the card-terminal slip) are resolved to a single correct date instead of confusing year and day.
-- **Batch upload.** Upload up to 100 photos at once or import a whole folder (for example a synced OneDrive folder). Processing runs in the background with a live per-image progress page.
+- **Batch upload.** Upload up to 100 photos at once or import them from a *network place*: a folder on disk (for example a synced OneDrive folder) or a OneDrive cloud folder read through Microsoft Graph, chosen on the **Postavke** (settings) page. Processing runs in the background with a live per-image progress page; images that fail OCR are not kept, and folder originals stay in place for a retry.
+- **Phone-friendly.** Responsive layout below 600 px with *Slikaj račun* (camera) and *Iz galerije* buttons, month cards instead of wide tables, and "Add to Home Screen" / PWA support (Android share target over HTTPS).
+- **Smaller uploads.** The browser shrinks photos to 25% of their width and height before sending (never below 750 px on the short side), after hashing the original so duplicate detection stays exact. Any failure falls back to sending the original.
 - **Free-tier friendly.** Up to 5 images go into a single Gemini request, because the free daily quota is counted per request, not per image. Requests are rate-limited and quota exhaustion is detected and reported.
 - **Review before saving.** Every parsed receipt opens in an edit form: fix items, categories and prices, rotate the image, flag warranty items, or discard it on the spot if it's unreadable or a duplicate (nothing is saved and the image is deleted). Already-saved receipts can be deleted the same way from their edit page. The form shows the automatic sum of items next to the total so mismatches are easy to spot (the CLI prints an explicit warning).
 - **Duplicate detection.** Re-uploading (or re-importing from a OneDrive folder) the exact same photo is caught by content hash before it ever reaches Gemini — you're taken straight to the receipt that's already saved instead of burning API quota on it again.
 - **Manual entry.** Add a receipt without any image.
-- **Dashboard.** Category-by-month table for each year, filters (date range, amount range, item search, warranty), and a drill-down to the individual items behind any cell.
+- **Dashboard.** A monthly chart for the selected year that switches between the total, bars stacked by each month's top five categories, or a single category; a category-by-month table; filters (date range, amount range, item search, warranty); and a drill-down to the individual items behind any cell. The receipt list previews the first five items of each receipt.
 - **Robust batches.** One empty or corrupt image no longer fails the other images in the same upload.
 - **Portable data.** Everything lives in `~/BillingMeSoftly/` (`receipts.db` plus `uploads/`). Copy that folder to another machine, even Windows to Linux, and image paths are repaired automatically on the next start.
 
@@ -67,7 +69,7 @@ Settings come from environment variables or from `~/BillingMeSoftly/.env` (real 
 | `GEMINI_API_KEY` | (required) | Google Gemini API key |
 | `GEMINI_MODEL` | `gemini-3.5-flash` | Model used for OCR |
 | `BILLING_DATA_DIR` | `~/BillingMeSoftly` | Where `receipts.db` and `uploads/` are stored |
-| `ONEDRIVE_IMPORT_DIR` | *(empty)* | Default folder for the bulk-import form |
+| `ONEDRIVE_IMPORT_DIR` | *(empty)* | Default network place for the folder import, used until another one is saved on the **Postavke** page |
 | `MOBILE_EXPORT_DIR` | *(empty)* | Existing folder for `Racuni.html`, a self-contained, phone-friendly export of all receipts. Refreshed after each upload or folder import is reviewed and by the **Izvoz** button (empty = off) |
 | `GEMINI_IMAGES_PER_REQUEST` | `5` | Images sent per Gemini request |
 | `GEMINI_REQUESTS_PER_MINUTE` | `2` | Client-side rate limit |
