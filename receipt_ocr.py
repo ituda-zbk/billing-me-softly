@@ -6323,7 +6323,7 @@ BATCH_STATUS_TEMPLATE = (
               <td data-label="Status">
                 <span class="warranty-pill status-{{ file.status }}" id="status-{{ file.idx }}">
                   {% if file.status == 'queued' %}Na čekanju
-                  {%- elif file.status == 'processing' %}Obrađuje se
+                  {%- elif file.status == 'processing' %}Obrada
                   {%- elif file.status == 'done' %}Gotovo
                   {%- elif file.status == 'error' %}Greška
                   {%- else %}{{ file.status }}{% endif %}
@@ -6339,7 +6339,7 @@ BATCH_STATUS_TEMPLATE = (
 
       <script>
         const batchId = {{ batch_id | tojson }};
-        const labels = {queued: "Na čekanju", processing: "Obrađuje se", done: "Gotovo", error: "Greška"};
+        const labels = {queued: "Na čekanju", processing: "Obrada", done: "Gotovo", error: "Greška"};
 
         function applyStatus(file) {
           const statusEl = document.getElementById("status-" + file.idx);
