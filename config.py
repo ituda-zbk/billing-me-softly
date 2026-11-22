@@ -17,8 +17,11 @@ try:
 except ImportError:
     pass
 
-# Koliko novih tokena Gemini model smije generirati
-MAX_NEW_TOKENS = 8000
+# Gornja granica tokena koje Gemini smije generirati u jednom odgovoru.
+# Odgovor troši ~68 tokena po stavci (izmjereno 2026-11-22 na gemini-3.6-flash:
+# 5 računa / 141 stavka = 9608 tokena), pa 8000 nije bilo dovoljno za batch dugih
+# računa. Na besplatnom tieru kvota je po zahtjevu, veći cap ne troši kvotu brže.
+MAX_NEW_TOKENS = 32768
 
 # Tolerancija razlike između total i zbroja stavki
 TOTAL_TOLERANCE = 0.05
@@ -31,9 +34,11 @@ MAX_UPLOAD_FILES = int(os.environ.get("MAX_UPLOAD_FILES", "100"))
 # --- Obrada slike ---
 DEFAULT_RESIZE_MAX = (800, 1800)  # širina, visina
 # Smanjivanje u pregledniku prije slanja (CLIENT_RESIZE_JS): širina i visina se
-# množe s CLIENT_RESIZE_FACTOR (0.25 = 25 %), ali kraća stranica ne ide ispod
-# CLIENT_RESIZE_MIN_SHORT_SIDE px (npr. 12 MP 4032x3024 -> 1008x756).
-CLIENT_RESIZE_FACTOR = 0.25
+# množe s CLIENT_RESIZE_FACTOR (0.50 = 50 %), ali kraća stranica ne ide ispod
+# CLIENT_RESIZE_MIN_SHORT_SIDE px (npr. 12 MP 4032x3024 -> 2016x1512).
+# Spremljena slika se nakon pregleda ionako smanjuje na DEFAULT_RESIZE_MAX, pa
+# faktor određuje oštrinu slike koju dobije Gemini (do _GEMINI_IMAGE_MAX_SIZE).
+CLIENT_RESIZE_FACTOR = 0.50
 CLIENT_RESIZE_MIN_SHORT_SIDE = 750
 ENABLE_IMAGE_NORMALIZATION = True
 

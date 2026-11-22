@@ -51,10 +51,12 @@ Moze se postaviti kao prava environment varijabla (nacin se razlikuje po OS-u: `
 
 | Parametar | Zadana vrijednost | Opis |
 |-----------|-------------------|------|
-| `MAX_NEW_TOKENS` | `8000` | Maksimalan broj tokena koje Gemini generira |
+| `MAX_NEW_TOKENS` | `32768` | Gornja granica tokena koje Gemini generira u jednom odgovoru (stvarni limit: 8192 za jednu sliku, 4000 po slici za batch) |
 | `TOTAL_TOLERANCE` | `0.05` | Dopustena razlika (EUR) izmedu zbroja stavki i ukupnog iznosa |
 | `MAX_UPLOAD_FILES` | `20` | Maksimalan broj slika po jednom uploadu |
-| `DEFAULT_RESIZE_MAX` | `(800, 1800)` | Maksimalna sirina i visina slike za pohranu |
+| `DEFAULT_RESIZE_MAX` | `(800, 1800)` | Maksimalna sirina i visina slike za pohranu (primjenjuje se kad se racun spremi) |
+| `CLIENT_RESIZE_FACTOR` | `0.50` | Preglednik prije slanja smanjuje sliku na ovaj udio sirine i visine |
+| `CLIENT_RESIZE_MIN_SHORT_SIDE` | `750` | Kraca stranica smanjene slike ne ide ispod ovoga (px) |
 | `ENABLE_IMAGE_NORMALIZATION` | `True` | Automatska korekcija EXIF orijentacije slike |
 | `DEFAULT_LANG` | `hrv` | Zadani jezik za OCR |
 

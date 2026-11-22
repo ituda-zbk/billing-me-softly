@@ -273,7 +273,9 @@ class ReceiptData:
 
 
 _THREAD_LOCAL = threading.local()
-_GEMINI_MAX_OUTPUT_TOKENS = min(MAX_NEW_TOKENS, 4096)
+# ~68 output tokena po stavci → 4000 pokriva račun od ~60 stavki.
+_GEMINI_OUTPUT_TOKENS_PER_RECEIPT = 4000
+_GEMINI_MAX_OUTPUT_TOKENS = min(MAX_NEW_TOKENS, 8192)
 _GEMINI_IMAGE_MAX_SIZE = (1400, 2600)
 _GEMINI_RATE_LOCK = threading.Lock()
 _GEMINI_RECENT_REQUESTS: deque[float] = deque()
@@ -1453,8 +1455,13 @@ def call_gemini_vision_parser(image_path: str) -> dict:
 
 
 def _gemini_batch_max_output_tokens(n: int) -> int:
-    """Output-token budžet raste s brojem slika u zahtjevu (~300 tok./račun izmjereno)."""
-    return min(MAX_NEW_TOKENS, max(4096, 700 * n))
+    """Output-token budžet raste s brojem slika u zahtjevu.
+
+    Stari cap (max(4096, 700*n)) računao je ~300 tokena po računu, ali dugi
+    računi trebaju ~68 tokena po STAVCI: 5 računa s 141 stavkom = 9608 tokena,
+    pa je Gemini stao na MAX_TOKENS nakon prvog računa i 4/5 slika je palo.
+    """
+    return min(MAX_NEW_TOKENS, max(8192, _GEMINI_OUTPUT_TOKENS_PER_RECEIPT * n))
 
 
 def call_gemini_vision_batch_parser(image_paths: List[str]) -> Dict[int, Optional[dict]]:
@@ -2973,12 +2980,17 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         # obriši originalnu datoteku (source_path) iz OneDrive foldera.
         _delete_onedrive_source(request.form.get("source_path") or "")
 
+        # Spremljena slika se smanjuje na DEFAULT_RESIZE_MAX za SVAKI spremljeni
+        # račun. Prije se to radilo samo za zadnji račun iz niza (i za sljedeći
+        # kad se prikaže), pa je prvi račun batcha ostajao na Gemini veličini
+        # (do _GEMINI_IMAGE_MAX_SIZE). isfile umjesto startswith("manual://") jer
+        # se manual:// putanja zna spremiti kao apsolutna (…/manual:/<id>).
+        if image_path and os.path.isfile(image_path):
+            resize_image(image_path)
 
         if pending_payloads:
             return _render_next_pending_entry(pending_payloads, default_lang, default_model)
 
-        if image_path and not image_path.startswith("manual://"):
-            resize_image(image_path)
         # Pregledan je zadnji račun iz niza: učitavanje je završeno.
         return _index_after_upload()
 
@@ -3460,7 +3472,7 @@ MOBILE_HEAD = """
 # Smanjivanje slike u pregledniku prije slanja (forme s klasom js-autosubmit na
 # dashboardu i js-resize-submit na računu). Preglednik prvo izračuna sha256
 # IZVORNE datoteke (duplikati ostaju bajt-točni kao i bez ovoga), zatim je na
-# canvasu proporcionalno smanji na CLIENT_RESIZE_FACTOR (0.25 = četvrtina širine
+# canvasu proporcionalno smanji na CLIENT_RESIZE_FACTOR (0.50 = pola širine
 # i visine), ali kraća stranica ne ide ispod CLIENT_RESIZE_MIN_SHORT_SIDE px (uske,
 # duge trake računa inače postanu nečitljive za OCR); JPEG 85. Pošalje smanjenu sliku + hash u polju image_sha256. Ako išta ne uspije
 # (stari preglednik, HEIC na Androidu, premalo memorije), šalje se izvornik i
@@ -3471,7 +3483,7 @@ MOBILE_HEAD = """
 CLIENT_RESIZE_JS = r"""
     <script>
       (function () {
-        var RS = window.BMS_RESIZE || { factor: 0.25, minShortSide: 750 };
+        var RS = window.BMS_RESIZE || { factor: 0.5, minShortSide: 750 };
         var K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
           0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
           0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
