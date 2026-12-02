@@ -67,7 +67,7 @@ Settings come from environment variables or from `~/BillingMeSoftly/.env` (real 
 | Variable | Default | Purpose |
 |---|---|---|
 | `GEMINI_API_KEY` | (required) | Google Gemini API key |
-| `GEMINI_MODEL` | `gemini-3.5-flash` | Model used for OCR |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model used for OCR |
 | `BILLING_DATA_DIR` | `~/BillingMeSoftly` | Where `receipts.db` and `uploads/` are stored |
 | `ONEDRIVE_IMPORT_DIR` | *(empty)* | Default network place for the folder import, used until another one is saved on the **Postavke** page |
 | `MOBILE_EXPORT_DIR` | *(empty)* | Existing folder for `Racuni.html`, a self-contained, phone-friendly export of all receipts. Refreshed after each upload or folder import is reviewed and by the **Izvoz** button (empty = off) |
