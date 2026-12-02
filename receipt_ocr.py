@@ -8,7 +8,6 @@ from collections import deque
 import hashlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
-import math
 import os
 import re
 import sqlite3
@@ -19,7 +18,7 @@ import threading
 import time
 from dataclasses import dataclass, asdict
 from datetime import datetime
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from uuid import uuid4
 from io import BytesIO
 from PIL import Image, ImageOps
@@ -558,27 +557,15 @@ def fetch_all_receipts(
     limit: Optional[int] = None,
     filters: Optional[dict] = None,
 ) -> List[sqlite3.Row]:
-    allowed_columns = {
-        "id": "id",
-        "image_path": "image_path",
-        "total": "total",
-        "items_sum": "items_sum",
-        "date": "date",
-        "time": "time",
-        "updated_at": "updated_at",
-        "warranty": "warranty",
-    }
-    sort_column = allowed_columns.get(sort_by, "updated_at")
+    allowed_columns = {"id", "image_path", "total", "items_sum", "date", "time", "updated_at", "warranty"}
+    sort_column = sort_by if sort_by in allowed_columns else "updated_at"
     sort_direction = "ASC" if direction.lower() == "asc" else "DESC"
-
-    def normalize_date(value: Optional[str]) -> Optional[str]:
-        return _normalize_date_for_db(value)
 
     filter_clauses = []
     params: List[object] = []
     if filters:
-        date_from = normalize_date(filters.get("date_from"))
-        date_to = normalize_date(filters.get("date_to"))
+        date_from = _normalize_date_for_db(filters.get("date_from"))
+        date_to = _normalize_date_for_db(filters.get("date_to"))
         warranty = filters.get("warranty")
         total_min = filters.get("total_min")
         total_max = filters.get("total_max")
@@ -1533,9 +1520,7 @@ def _package_processed_entry(used_path: str, receipt: ReceiptData, source_path: 
     payload.setdefault("warranty", False)
     return {
         "image_path": used_path,
-        "preview_path": used_path,
         "payload": payload,
-        "progress": [],
         "warranty": False,
         "source_path": source_path,
     }
@@ -2193,7 +2178,7 @@ def _render_pending_entry_page(
     Dijeljeno između: prvog prikaza review stranice nakon batcha, i nastavka
     na sljedeći pending račun nakon što je korisnik spremio ili odbacio prethodni.
     """
-    preview_image_path = entry.get("preview_path", entry["image_path"])
+    preview_image_path = entry["image_path"]
 
     preview_image_mtime = None
     if preview_image_path and os.path.exists(preview_image_path):
@@ -2204,10 +2189,6 @@ def _render_pending_entry_page(
         if preview_image_path and not preview_image_path.startswith("manual://")
         else None
     )
-
-    progress = list(entry.get("progress", []))
-    if extra_progress:
-        progress.extend(extra_progress)
 
     return render_template_string(
         DETAIL_TEMPLATE,
@@ -2220,7 +2201,7 @@ def _render_pending_entry_page(
         preview_image_path=preview_image_path,
         preview_image_mtime=preview_image_mtime,
         base_payload=entry["payload"],
-        progress=progress,
+        progress=extra_progress or [],
         default_lang=upload_lang,
         default_model=upload_model,
         pending_payloads=pending_payloads,
