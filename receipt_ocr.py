@@ -661,13 +661,7 @@ def category_month_summary(db_path: str, year: int) -> tuple[dict, List[float]]:
             entry_date = row["entry_date"]
             if not entry_date:
                 continue
-            parsed = None
-            for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d.%m.%y"):
-                try:
-                    parsed = datetime.strptime(entry_date, fmt)
-                    break
-                except ValueError:
-                    continue
+            parsed = _parse_date(entry_date)
             if parsed is None or parsed.year != year:
                 continue
             month_index = parsed.month - 1
@@ -744,14 +738,7 @@ def fetch_category_items_for_month(
             if not entry_date:
                 continue
 
-            parsed = None
-            for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d.%m.%y"):
-                try:
-                    parsed = datetime.strptime(entry_date, fmt)
-                    break
-                except ValueError:
-                    continue
-
+            parsed = _parse_date(entry_date)
             if parsed is None:
                 continue
 
@@ -789,17 +776,9 @@ def fetch_years(db_path: str) -> List[int]:
         cur = conn.execute("SELECT date FROM receipts WHERE date IS NOT NULL")
         years = set()
         for (date_value,) in cur:
-            if not date_value:
-                continue
-            parsed_year = None
-            for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d.%m.%y"):
-                try:
-                    parsed_year = datetime.strptime(date_value, fmt).year
-                    break
-                except ValueError:
-                    continue
-            if parsed_year:
-                years.add(parsed_year)
+            parsed = _parse_date(date_value)
+            if parsed:
+                years.add(parsed.year)
         return sorted(years)
     finally:
         conn.close()
@@ -6421,21 +6400,25 @@ BATCH_STATUS_TEMPLATE = (
 )
 
 
+def _parse_date(value: Optional[str]) -> Optional[datetime]:
+    """Datum iz oblika YYYY-MM-DD, DD.MM.YYYY ili DD.MM.YY; None ako nije prepoznat."""
+    text = str(value or "").strip()
+    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d.%m.%y"):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return None
+
+
 def _normalize_date_for_db(value: Optional[str]) -> Optional[str]:
     """
     Pretvara razne tekstualne datume u standardni format 'YYYY-MM-DD'.
     Ako ne uspije parsirati, vraća None.
     """
-    if not value:
-        return None
-    text = str(value).strip()
-    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d.%m.%y"):
-        try:
-            dt = datetime.strptime(text, fmt)
-            return dt.strftime("%Y-%m-%d")
-        except ValueError:
-            continue
-    return None
+    parsed = _parse_date(value)
+    return parsed.strftime("%Y-%m-%d") if parsed else None
+
 
 _DATE_CANDIDATE_RE = re.compile(r"(?<!\d)(\d{1,4})([./-])(\d{1,2})\2(\d{1,4})(?!\d)")
 
@@ -6505,14 +6488,8 @@ def _format_date_for_display(value: Optional[str]) -> str:
     """
     if not value:
         return ""
-    text = str(value).strip()
-    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d.%m.%y"):
-        try:
-            dt = datetime.strptime(text, fmt)
-            return dt.strftime("%d.%m.%Y")
-        except ValueError:
-            continue
-    return text
+    parsed = _parse_date(value)
+    return parsed.strftime("%d.%m.%Y") if parsed else str(value).strip()
 
 
 def _validate_receipt_payload(payload: dict, require_date: bool = False, require_total: bool = False) -> Optional[str]:
@@ -7006,13 +6983,7 @@ def export_receipts_html(db_path: str, out_path: str) -> tuple[int, int]:
         for row in conn.execute(
             "SELECT id, date, time, total, image_path, warranty FROM receipts"
         ):
-            parsed = None
-            for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d.%m.%y"):
-                try:
-                    parsed = datetime.strptime(row["date"] or "", fmt)
-                    break
-                except ValueError:
-                    continue
+            parsed = _parse_date(row["date"])
             receipts.append([
                 row["id"],
                 parsed.strftime("%Y-%m-%d") if parsed else "0000-00-00",
