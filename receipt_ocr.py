@@ -349,6 +349,7 @@ def init_db(db_path: str) -> None:
 
         _migrate_legacy_data_json(conn)
         _migrate_category_names(conn)
+        _repair_manual_placeholders(conn)
     finally:
         conn.close()
 
@@ -366,6 +367,22 @@ def _migrate_category_names(conn: sqlite3.Connection) -> None:
     conn.commit()
     if changed:
         log_progress(f"Migracija kategorija: preimenovano {changed} stavki na nove nazive kategorija.")
+
+
+def _repair_manual_placeholders(conn: sqlite3.Connection) -> None:
+    """Vraća oznaku manual://<id> računima kojima ju je starija verzija spremila
+    kao apsolutnu putanju (/…/manual:/<id>). Idempotentno."""
+    fixed = 0
+    for row in conn.execute("SELECT id, image_path FROM receipts WHERE image_path LIKE '%manual:%'").fetchall():
+        match = re.search(r"[/\\]manual:[/\\]+([^/\\]+)$", row["image_path"])
+        if _is_placeholder(row["image_path"]) or not match:
+            continue
+        fixed += conn.execute(
+            "UPDATE OR IGNORE receipts SET image_path = ? WHERE id = ?", (f"manual://{match.group(1)}", row["id"])
+        ).rowcount
+    conn.commit()
+    if fixed:
+        log_progress(f"Popravljene oznake ručnih računa (manual://): {fixed}.")
 
 
 def _migrate_legacy_data_json(conn: sqlite3.Connection) -> None:
@@ -511,6 +528,14 @@ def save_receipt_to_db(receipt: ReceiptData, db_path: str) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+_PLACEHOLDER_PREFIXES = ("manual://", "excel://")
+
+
+def _is_placeholder(path: Optional[str]) -> bool:
+    """Računi bez slike u image_path nose oznaku (manual://, excel://), a ne putanju."""
+    return (path or "").startswith(_PLACEHOLDER_PREFIXES)
 
 
 def _currency_for_date(value: Optional[str]) -> str:
@@ -2186,7 +2211,7 @@ def _render_pending_entry_page(
 
     rotate_target = (
         preview_image_path
-        if preview_image_path and not preview_image_path.startswith("manual://")
+        if preview_image_path and not _is_placeholder(preview_image_path)
         else None
     )
 
@@ -2917,7 +2942,8 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             pending_payloads = []
 
         updated_payload = apply_form_updates(base_payload, request.form)
-        updated_payload["image"] = os.path.abspath(image_path)
+        # Oznaka nije putanja: abspath bi manual://<id> pretvorio u /…/manual:/<id>.
+        updated_payload["image"] = image_path if _is_placeholder(image_path) else os.path.abspath(image_path)
 
         # --- VALIDACIJA: datum & total (obavezni) + datum ne u budućnosti ---
         error_msg = _validate_receipt_payload(updated_payload, require_date=True, require_total=True)
@@ -2946,7 +2972,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
                 default_model=default_model,
                 pending_payloads=pending_payloads,
                 pending_count=len(pending_payloads),
-                rotate_target=(preview_image_path if preview_image_path and not preview_image_path.startswith("manual://") else None),
+                rotate_target=(preview_image_path if preview_image_path and not _is_placeholder(preview_image_path) else None),
                 current_url=request.url,
                 format_date=_format_date_for_display,
                 form_error=error_msg,
@@ -2964,8 +2990,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         # Spremljena slika se smanjuje na DEFAULT_RESIZE_MAX za SVAKI spremljeni
         # račun. Prije se to radilo samo za zadnji račun iz niza (i za sljedeći
         # kad se prikaže), pa je prvi račun batcha ostajao na Gemini veličini
-        # (do _GEMINI_IMAGE_MAX_SIZE). isfile umjesto startswith("manual://") jer
-        # se manual:// putanja zna spremiti kao apsolutna (…/manual:/<id>).
+        # (do _GEMINI_IMAGE_MAX_SIZE).
         if image_path and os.path.isfile(image_path):
             resize_image(image_path)
 
@@ -2992,7 +3017,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         except json.JSONDecodeError:
             pending_payloads = []
 
-        if image_path and not image_path.startswith("manual://"):
+        if image_path and not _is_placeholder(image_path):
             abs_path = os.path.abspath(image_path)
             try:
                 if os.path.exists(abs_path):
@@ -3083,7 +3108,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         # POST branch: new/unsaved receipt (coming from upload preview)
         if request.method == "POST":
             path = request.form.get("path")
-            if not path or path.startswith("manual://"):
+            if not path or _is_placeholder(path):
                 return redirect(url_for("index"))
 
             abs_path = os.path.abspath(path)
@@ -3124,7 +3149,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
 
             rotate_target = (
                 preview_image_path
-                if preview_image_path and not preview_image_path.startswith("manual://")
+                if preview_image_path and not _is_placeholder(preview_image_path)
                 else None
             )
 
@@ -3157,7 +3182,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         direction = request.args.get("direction", "right")
         fallback = url_for("index")
 
-        if not path or path.startswith("manual://"):
+        if not path or _is_placeholder(path):
             return redirect(next_url or fallback)
 
         abs_path = os.path.abspath(path)
@@ -3181,7 +3206,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             abort(404)
         data = fetch_receipt_payload(row, db_path)
         items = data.get("items", [])
-        rotate_target = row["image_path"] if row["image_path"] and not row["image_path"].startswith("manual://") else None
+        rotate_target = row["image_path"] if row["image_path"] and not _is_placeholder(row["image_path"]) else None
 
         if request.method == "POST":
             updated_payload = apply_form_updates(data, request.form)
@@ -3259,7 +3284,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         image_path = row["image_path"]
         delete_receipt_record(receipt_id, db_path)
 
-        if image_path and not image_path.startswith(("manual://", "excel://")):
+        if image_path and not _is_placeholder(image_path):
             try:
                 if os.path.exists(image_path):
                     os.remove(image_path)
@@ -5384,13 +5409,13 @@ DETAIL_TEMPLATE = (
             <h2>Slika računa</h2>
           </div>
 
-          {% set has_real_image = receipt and receipt.id and receipt.image_path and not receipt.image_path.startswith('manual://') %}
+          {% set has_real_image = receipt and receipt.id and receipt.image_path and not receipt.image_path.startswith(('manual://', 'excel://')) %}
           {% if has_real_image %}
             {% set image_url = url_for('receipt_image', receipt_id=receipt.id) %}
             <a class="receipt-image-link" href="{{ image_url }}" target="_blank" rel="noopener" title="Otvori sliku u punoj veličini">
               <img class="receipt-image" src="{{ image_url }}" alt="Račun" />
             </a>
-          {% elif preview_image_path %}
+          {% elif preview_image_path and not preview_image_path.startswith(('manual://', 'excel://')) %}
             {% set image_url = url_for('preview_image', path=preview_image_path, v=preview_image_mtime or 0) %}
             <a class="receipt-image-link" href="{{ image_url }}" target="_blank" rel="noopener" title="Otvori sliku u punoj veličini">
               <img class="receipt-image" src="{{ image_url }}" alt="Račun" />
