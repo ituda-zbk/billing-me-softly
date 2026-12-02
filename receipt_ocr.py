@@ -1429,6 +1429,18 @@ def _extract_model_text(data: dict, context: str) -> str:
     return "".join(text_parts)
 
 
+def _gemini_generation_config(max_output_tokens: int) -> dict:
+    """generationConfig prema modelu: 2.x i gemini-3.5-flash koriste thinkingBudget,
+    ostali (npr. gemini-3.5-flash-lite) thinkingLevel i bez zastarjelog temperature."""
+    config = {"maxOutputTokens": max_output_tokens}
+    if GEMINI_MODEL.startswith("gemini-2") or GEMINI_MODEL == "gemini-3.5-flash":
+        config["temperature"] = 0.2
+        config["thinkingConfig"] = {"thinkingBudget": 0}
+    else:
+        config["thinkingConfig"] = {"thinkingLevel": "minimal"}
+    return config
+
+
 def call_gemini_vision_parser(image_path: str) -> dict:
     payload = {
         "contents": [
@@ -1439,13 +1451,7 @@ def call_gemini_vision_parser(image_path: str) -> dict:
                 ]
             }
         ],
-        "generationConfig": {
-            "temperature": 0.2,
-            "maxOutputTokens": _GEMINI_MAX_OUTPUT_TOKENS,
-            "thinkingConfig": {
-                "thinkingBudget": 0
-            },
-        },
+        "generationConfig": _gemini_generation_config(_GEMINI_MAX_OUTPUT_TOKENS),
     }
 
     data = _post_gemini_generate_content(payload)
@@ -1481,13 +1487,7 @@ def call_gemini_vision_batch_parser(image_paths: List[str]) -> Dict[int, Optiona
 
     payload = {
         "contents": [{"parts": parts}],
-        "generationConfig": {
-            "temperature": 0.2,
-            "maxOutputTokens": _gemini_batch_max_output_tokens(n),
-            "thinkingConfig": {
-                "thinkingBudget": 0
-            },
-        },
+        "generationConfig": _gemini_generation_config(_gemini_batch_max_output_tokens(n)),
     }
 
     data = _post_gemini_generate_content(payload)
