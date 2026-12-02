@@ -2126,6 +2126,22 @@ def onedrive_download(item: dict, dest_path: str) -> None:
         raise OneDriveError(f"Preuzimanje nije uspjelo ({item.get('name')}): {exc}") from exc
 
 
+def _is_inside(path: str, base: str) -> bool:
+    """Je li `path` (nakon razrješavanja simboličkih veza) unutar foldera `base`."""
+    if not path or not base:
+        return False
+    try:
+        real_path, real_base = (os.path.normcase(os.path.realpath(p)) for p in (path, base))
+        return os.path.commonpath([real_path, real_base]) == real_base
+    except ValueError:  # npr. različiti diskovi na Windowsu
+        return False
+
+
+def _allowed_source_dirs() -> List[str]:
+    """Folderi iz kojih uvoz smije brisati izvornike."""
+    return [d for d in (ONEDRIVE_IMPORT_DIR, load_network_settings()["local_path"]) if d]
+
+
 def _delete_onedrive_source(source_path: str) -> None:
     """Obriši izvornik uvezenog računa: lokalnu datoteku, ili stavku u OneDrive
     oblaku ("onedrive://<id>" -> Graph DELETE; u OneDriveu ide u koš za smeće).
@@ -2145,6 +2161,10 @@ def _delete_onedrive_source(source_path: str) -> None:
             log_progress(f"Ne mogu obrisati izvornik u OneDrive oblaku '{item_id}': {exc}")
         return
     abs_source = os.path.abspath(source_path)
+    # source_path stiže i iz forme: briši samo unutar podešenih foldera za uvoz.
+    if not any(_is_inside(abs_source, windows_to_wsl_path(d)) or _is_inside(abs_source, d) for d in _allowed_source_dirs()):
+        log_progress(f"Ne brišem izvornik izvan foldera za uvoz: {abs_source}")
+        return
     try:
         if os.path.exists(abs_source):
             os.remove(abs_source)
@@ -2999,7 +3019,9 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         if image_path and not _is_placeholder(image_path):
             abs_path = os.path.abspath(image_path)
             try:
-                if os.path.exists(abs_path):
+                if not _is_inside(abs_path, UPLOAD_DIR):  # putanja dolazi iz forme
+                    log_progress(f"Ne brišem sliku izvan uploads/: {abs_path}")
+                elif os.path.exists(abs_path):
                     os.remove(abs_path)
                     log_progress(f"Odbačen račun, obrisana slika: {abs_path}")
             except OSError as exc:
@@ -3265,7 +3287,9 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
 
         if image_path and not _is_placeholder(image_path):
             try:
-                if os.path.exists(image_path):
+                if not _is_inside(image_path, UPLOAD_DIR):
+                    log_progress(f"Ne brišem sliku izvan uploads/: {image_path}")
+                elif os.path.exists(image_path):
                     os.remove(image_path)
                     log_progress(f"Obrisan račun #{receipt_id}, obrisana slika: {image_path}")
             except OSError as exc:
