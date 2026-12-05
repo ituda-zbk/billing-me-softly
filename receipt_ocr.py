@@ -2173,6 +2173,52 @@ def batch_failure_message(batch_errors: List[str], image_count: int, stored_verb
     return "Nijedna slika nije uspješno obrađena."
 
 
+def _render_detail(
+    receipt,
+    data: dict,
+    *,
+    is_new: bool,
+    image_path: str,
+    preview_image_path: Optional[str],
+    default_lang: str,
+    saved: bool = False,
+    progress: Optional[List[str]] = None,
+    pending_payloads: Optional[List[dict]] = None,
+    form_error: Optional[str] = None,
+    source_path: Optional[str] = None,
+) -> str:
+    """Stranica računa (DETAIL_TEMPLATE): novi račun u review nizu (is_new) ili
+    spremljeni račun. Gumbi za rotaciju samo za pravu sliku, ne za oznaku
+    manual:// / excel://; mtime u URL-u slike tjera preglednik da nakon
+    rotacije ponovno učita sliku."""
+    pending_payloads = pending_payloads or []
+    preview_image_mtime = None
+    if preview_image_path and os.path.exists(preview_image_path):
+        preview_image_mtime = int(os.path.getmtime(preview_image_path))
+    has_image = bool(preview_image_path) and not _is_placeholder(preview_image_path)
+    return render_template_string(
+        DETAIL_TEMPLATE,
+        receipt=receipt,
+        data=data,
+        items=data.get("items", []),
+        saved=saved,
+        is_new=is_new,
+        image_path=image_path,
+        preview_image_path=preview_image_path,
+        preview_image_mtime=preview_image_mtime,
+        base_payload=data,
+        progress=progress or [],
+        default_lang=default_lang,
+        pending_payloads=pending_payloads,
+        pending_count=len(pending_payloads),
+        rotate_target=preview_image_path if has_image else None,
+        current_url=request.url,
+        format_date=_format_date_for_display,
+        form_error=form_error,
+        source_path=source_path,
+    )
+
+
 def _render_pending_entry_page(
     entry: dict,
     pending_payloads: List[dict],
@@ -2184,40 +2230,17 @@ def _render_pending_entry_page(
     Dijeljeno između: prvog prikaza review stranice nakon batcha, i nastavka
     na sljedeći pending račun nakon što je korisnik spremio ili odbacio prethodni.
     """
-    preview_image_path = entry["image_path"]
-
-    preview_image_mtime = None
-    if preview_image_path and os.path.exists(preview_image_path):
-        preview_image_mtime = int(os.path.getmtime(preview_image_path))
-
-    rotate_target = (
-        preview_image_path
-        if preview_image_path and not _is_placeholder(preview_image_path)
-        else None
-    )
-
-    return render_template_string(
-        DETAIL_TEMPLATE,
-        receipt={"id": None, "image_path": entry["image_path"]},
-        data=entry["payload"],
-        items=entry["payload"]["items"],
-        saved=False,
+    return _render_detail(
+        {"id": None, "image_path": entry["image_path"]},
+        entry["payload"],
         is_new=True,
         image_path=entry["image_path"],
-        preview_image_path=preview_image_path,
-        preview_image_mtime=preview_image_mtime,
-        base_payload=entry["payload"],
-        progress=extra_progress or [],
+        preview_image_path=entry["image_path"],
         default_lang=upload_lang,
+        progress=extra_progress,
         pending_payloads=pending_payloads,
-        pending_count=len(pending_payloads),
-        rotate_target=rotate_target,
-        current_url=request.url,
-        format_date=_format_date_for_display,
-        form_error=None,
         source_path=entry.get("source_path"),
     )
-
 
 def _render_next_pending_entry(
     pending_payloads: List[dict], upload_lang: str
@@ -2486,24 +2509,13 @@ def create_app(db_path: str, default_lang: str) -> Flask:
                 "time": datetime.now().strftime("%H:%M:%S"),
                 "warranty": False,
             }
-            return render_template_string(
-                DETAIL_TEMPLATE,
-                receipt={"id": None, "image_path": manual_identifier},
-                data=empty_payload,
-                items=[],
-                saved=False,
+            return _render_detail(
+                {"id": None, "image_path": manual_identifier},
+                empty_payload,
                 is_new=True,
                 image_path=manual_identifier,
                 preview_image_path="",
-                base_payload=empty_payload,
-                progress=[],
                 default_lang=upload_lang,
-                pending_payloads=[],
-                pending_count=0,
-                rotate_target=None,
-                current_url=request.url,
-                format_date=_format_date_for_display,
-                form_error=None,
             )
 
         # --- Obrada uploadanih slika ---
@@ -2873,32 +2885,14 @@ def create_app(db_path: str, default_lang: str) -> Flask:
         # --- VALIDACIJA: datum & total (obavezni) + datum ne u budućnosti ---
         error_msg = _validate_receipt_payload(updated_payload, require_date=True, require_total=True)
         if error_msg:
-            # Rekonstruiraj preview za ponovno prikazivanje forme
-            preview_image_path = request.form.get("preview_image_path") or image_path
-            preview_image_mtime = None
-            if preview_image_path and os.path.exists(preview_image_path):
-                preview_image_mtime = int(os.path.getmtime(preview_image_path))
-
-            items = updated_payload.get("items", [])
-
-            return render_template_string(
-                DETAIL_TEMPLATE,
-                receipt={"id": None, "image_path": image_path},
-                data=updated_payload,
-                items=items,
-                saved=False,
+            return _render_detail(
+                {"id": None, "image_path": image_path},
+                updated_payload,
                 is_new=True,
                 image_path=image_path,
-                preview_image_path=preview_image_path,
-                preview_image_mtime=preview_image_mtime,
-                base_payload=updated_payload,
-                progress=[],
+                preview_image_path=request.form.get("preview_image_path") or image_path,
                 default_lang=default_lang,
                 pending_payloads=pending_payloads,
-                pending_count=len(pending_payloads),
-                rotate_target=(preview_image_path if preview_image_path and not _is_placeholder(preview_image_path) else None),
-                current_url=request.url,
-                format_date=_format_date_for_display,
                 form_error=error_msg,
                 source_path=request.form.get("source_path") or "",
             )
@@ -3055,39 +3049,14 @@ def create_app(db_path: str, default_lang: str) -> Flask:
             except json.JSONDecodeError:
                 pending_payloads = []
 
-            items = base_payload.get("items", [])
-
-            resolved_lang = request.form.get("default_lang") or default_lang
-
-            preview_image_mtime = None
-            if preview_image_path and os.path.exists(preview_image_path):
-                preview_image_mtime = int(os.path.getmtime(preview_image_path))
-
-            rotate_target = (
-                preview_image_path
-                if preview_image_path and not _is_placeholder(preview_image_path)
-                else None
-            )
-
-            return render_template_string(
-                DETAIL_TEMPLATE,
-                receipt={"id": None, "image_path": image_path},
-                data=base_payload,
-                items=items,
-                saved=False,
+            return _render_detail(
+                {"id": None, "image_path": image_path},
+                base_payload,
                 is_new=True,
                 image_path=image_path,
                 preview_image_path=preview_image_path,
-                preview_image_mtime=preview_image_mtime,
-                base_payload=base_payload,
-                progress=[],
-                default_lang=resolved_lang,
+                default_lang=request.form.get("default_lang") or default_lang,
                 pending_payloads=pending_payloads,
-                pending_count=len(pending_payloads),
-                rotate_target=rotate_target,
-                current_url=request.url,
-                format_date=_format_date_for_display,
-                form_error=None,
                 source_path=source_path,
             )
 
@@ -3120,71 +3089,28 @@ def create_app(db_path: str, default_lang: str) -> Flask:
         if row is None:
             abort(404)
         data = fetch_receipt_payload(row, db_path)
-        items = data.get("items", [])
-        rotate_target = row["image_path"] if row["image_path"] and not _is_placeholder(row["image_path"]) else None
+        saved = request.args.get("saved") == "1"
+        form_error = None
 
         if request.method == "POST":
             updated_payload = apply_form_updates(data, request.form)
 
             # --- VALIDACIJA: dopusti prazno, ali ne dopuštaj budući datum ---
-            error_msg = _validate_receipt_payload(updated_payload, require_date=False, require_total=False)
-            if error_msg:
-                items = updated_payload.get("items", [])
-                preview_image_path = row["image_path"]
-                preview_image_mtime = None
-                if preview_image_path and os.path.exists(preview_image_path):
-                    preview_image_mtime = int(os.path.getmtime(preview_image_path))
+            form_error = _validate_receipt_payload(updated_payload, require_date=False, require_total=False)
+            if not form_error:
+                update_receipt_record(receipt_id, updated_payload, db_path)
+                return redirect(url_for("receipt_detail", receipt_id=receipt_id, saved=1))
+            data, saved = updated_payload, False
 
-                return render_template_string(
-                    DETAIL_TEMPLATE,
-                    receipt=row,
-                    data=updated_payload,
-                    items=items,
-                    saved=False,
-                    is_new=False,
-                    progress=[],
-                    image_path=row["image_path"],
-                    preview_image_path=preview_image_path,
-                    preview_image_mtime=preview_image_mtime,
-                    base_payload=updated_payload,
-                    default_lang=default_lang,
-                    pending_payloads=[],
-                    pending_count=0,
-                    rotate_target=rotate_target,
-                    current_url=request.url,
-                    format_date=_format_date_for_display,
-                    form_error=error_msg,
-                )
-
-            update_receipt_record(receipt_id, updated_payload, db_path)
-            return redirect(url_for("receipt_detail", receipt_id=receipt_id, saved=1))
-
-
-        preview_image_path = row["image_path"]
-        preview_image_mtime = None
-        if preview_image_path and os.path.exists(preview_image_path):
-            preview_image_mtime = int(os.path.getmtime(preview_image_path))
-
-        saved_flag = request.args.get("saved") == "1"
-        return render_template_string(
-            DETAIL_TEMPLATE,
-            receipt=row,
-            data=data,
-            items=items,
-            saved=saved_flag,
+        return _render_detail(
+            row,
+            data,
             is_new=False,
-            progress=[],
             image_path=row["image_path"],
-            preview_image_path=preview_image_path,
-            preview_image_mtime=preview_image_mtime,
-            base_payload=data,
+            preview_image_path=row["image_path"],
             default_lang=default_lang,
-            pending_payloads=[],
-            pending_count=0,
-            rotate_target=rotate_target,
-            current_url=request.url,
-            format_date=_format_date_for_display,
-            form_error=None,
+            saved=saved,
+            form_error=form_error,
         )
 
     @app.route("/receipt/<int:receipt_id>/delete", methods=["POST"])
