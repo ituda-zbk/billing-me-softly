@@ -13,3 +13,10 @@ tester*.png
 # Local scratch
 old_scripts/
 nohup.out
+
+# Local backups and private notes (never commit: real receipts, local paths)
+backups/
+HANDOFF.md
+*.bak
+*~
+*:Zone.Identifier
