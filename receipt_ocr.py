@@ -1133,77 +1133,37 @@ def _repair_json_str(s: str) -> str:
     return s
 
 
-def parse_llm_json(text: str) -> dict:
+def parse_llm_json(text: str, key: str = '"items"') -> dict:
     """
     Pokušaj više puta parsirati JSON:
 
-    1) direktno (ako model već vraća čist JSON)
-    2) skini code fence + opet probaj
-    3) “repair” tipične greške (višak teksta, trailing comma, ...) i probaj treći put
-    4) ako i to padne, pokušaj odrezati zadnju napola napisanu stavku u items[]
+    1) direktno (ako model već vraća čist JSON, nakon skidanja code fencea)
+    2) “repair” tipične greške (višak teksta, trailing comma, ...)
+    3) odreži zadnji napola napisani element niza `key` ("items", ili "receipts"
+       za batch odgovore s više slika)
 
     Ako sve padne, digne ValueError s originalnim sadržajem (skraćenim u poruci).
     """
-    raw = text
-    stripped = _strip_code_fences(raw)
-
-    # 1) direktno na stripped
+    stripped = _strip_code_fences(text)
     try:
         return json.loads(stripped)
     except json.JSONDecodeError:
         pass
 
-    # 2) pokušaj s pametnijim izdvajanjem i popravkom
     repaired = _repair_json_str(stripped)
     try:
         return json.loads(repaired)
     except json.JSONDecodeError:
         pass
 
-    # 3) dodatni pokušaj: odreži potencijalno razvaljeni zadnji element u "items"
-    salvaged = _truncate_broken_items_array(repaired)
+    salvaged = _truncate_broken_items_array(repaired, key=key)
     try:
         return json.loads(salvaged)
     except json.JSONDecodeError as exc:
-        # zadnja šansa – digni “ljepšu” grešku, ali bez kilometarskog teksta
-        preview = raw
-        if len(preview) > 1200:
-            preview = preview[:1200] + "... [skraceno]"
+        preview = text if len(text) <= 1200 else text[:1200] + "... [skraceno]"
         raise ValueError(
             f"LLM response is not valid JSON ni nakon pokušaja popravka: {exc}\n\nSirovi odgovor modela:\n{preview}"
         )
-
-
-def parse_llm_batch_json(text: str) -> dict:
-    """
-    Isto kao parse_llm_json, ali salvage korak (3) reže po "receipts" polju
-    umjesto po "items" polju — koristi se za multi-image batch odgovore.
-    """
-    raw = text
-    stripped = _strip_code_fences(raw)
-
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        pass
-
-    repaired = _repair_json_str(stripped)
-    try:
-        return json.loads(repaired)
-    except json.JSONDecodeError:
-        pass
-
-    salvaged = _truncate_broken_items_array(repaired, key='"receipts"')
-    try:
-        return json.loads(salvaged)
-    except json.JSONDecodeError as exc:
-        preview = raw
-        if len(preview) > 1200:
-            preview = preview[:1200] + "... [skraceno]"
-        raise ValueError(
-            f"LLM batch response is not valid JSON ni nakon pokušaja popravka: {exc}\n\nSirovi odgovor modela:\n{preview}"
-        )
-
 
 
 def _guess_mime_type(path: str) -> str:
@@ -1484,7 +1444,7 @@ def call_gemini_vision_batch_parser(image_paths: List[str]) -> Dict[int, Optiona
     data = _post_gemini_generate_content(payload)
     model_text = _extract_model_text(data, f"batch od {n} slika")
 
-    parsed = parse_llm_batch_json(model_text)
+    parsed = parse_llm_json(model_text, key='"receipts"')
     receipts = parsed.get("receipts", []) if isinstance(parsed, dict) else []
 
     by_index: Dict[int, dict] = {}
@@ -1784,6 +1744,35 @@ def _run_batch_in_background(
     _finish_batch(batch_id, processed_entries, batch_errors)
 
 
+def _safe_remove(path: str, done_message: str, failed_message: str) -> None:
+    """Obriši datoteku ako postoji; ishod (i grešku) zapiši u log, nikad ne baca iznimku."""
+    try:
+        if os.path.isfile(path):
+            os.remove(path)
+            log_progress(done_message)
+    except OSError as exc:
+        log_progress(f"{failed_message}: {exc}")
+
+
+def _unique_upload_path(original_name: str, default_ext: str, stem: Optional[str] = None) -> str:
+    """Nova putanja u uploads/: <ime ili stem>_<ms>_<6 hex><ekstenzija>, da se
+    datoteke istog imena nikad ne prepišu."""
+    name, ext = os.path.splitext(original_name)
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    unique_suffix = f"{int(datetime.now().timestamp() * 1000)}_{uuid4().hex[:6]}"
+    return os.path.join(UPLOAD_DIR, f"{stem or name}_{unique_suffix}{ext or default_ext}")
+
+
+def _duplicate_notice(name: str, existing: sqlite3.Row) -> dict:
+    """Stavka popisa "Preskočeno — već postoji" na /batch/<id>."""
+    return {"name": name, "receipt_id": existing["id"], "date": existing["date"], "total": existing["total"]}
+
+
+MONTH_NAMES = ["Siječanj", "Veljača", "Ožujak", "Travanj", "Svibanj", "Lipanj",
+               "Srpanj", "Kolovoz", "Rujan", "Listopad", "Studeni", "Prosinac"]
+MONTH_SHORT = ["Sij", "Velj", "Ožu", "Tra", "Svi", "Lip", "Srp", "Kol", "Ruj", "Lis", "Stu", "Pro"]
+
+
 def _remove_unprocessed_uploads(
     jobs: List[tuple[str, Optional[str], Optional[str]]], processed_entries: List[dict]
 ) -> None:
@@ -1797,12 +1786,12 @@ def _remove_unprocessed_uploads(
     for temp_path, _source, _hash in jobs:
         candidates = {os.path.abspath(temp_path), os.path.abspath(os.path.splitext(temp_path)[0] + ".jpg")}
         for path in candidates - kept:
-            if os.path.isfile(path) and os.path.dirname(path) == os.path.abspath(UPLOAD_DIR):
-                try:
-                    os.remove(path)
-                    log_progress(f"Neobrađena slika obrisana iz uploads/: {os.path.basename(path)}")
-                except OSError as exc:
-                    log_progress(f"Ne mogu obrisati neobrađenu sliku '{path}': {exc}")
+            if os.path.dirname(path) == os.path.abspath(UPLOAD_DIR):
+                _safe_remove(
+                    path,
+                    f"Neobrađena slika obrisana iz uploads/: {os.path.basename(path)}",
+                    f"Ne mogu obrisati neobrađenu sliku '{path}'",
+                )
 
 
 def _start_batch_or_redirect(
@@ -2165,12 +2154,11 @@ def _delete_onedrive_source(source_path: str) -> None:
     if not any(_is_inside(abs_source, windows_to_wsl_path(d)) or _is_inside(abs_source, d) for d in _allowed_source_dirs()):
         log_progress(f"Ne brišem izvornik izvan foldera za uvoz: {abs_source}")
         return
-    try:
-        if os.path.exists(abs_source):
-            os.remove(abs_source)
-            log_progress(f"Obrisan originalni OneDrive fajl: {abs_source}")
-    except OSError as exc:
-        log_progress(f"Ne mogu obrisati izvorni OneDrive fajl '{abs_source}': {exc}")
+    _safe_remove(
+        abs_source,
+        f"Obrisan originalni OneDrive fajl: {abs_source}",
+        f"Ne mogu obrisati izvorni OneDrive fajl '{abs_source}'",
+    )
 
 
 def batch_failure_message(batch_errors: List[str], image_count: int, stored_verb: str) -> str:
@@ -2411,7 +2399,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         return render_template_string(
             INDEX_TEMPLATE,
             year_chart=build_year_chart(monthly_totals, category_summary),
-            month_short=["Sij", "Velj", "Ožu", "Tra", "Svi", "Lip", "Srp", "Kol", "Ruj", "Lis", "Stu", "Pro"],
+            month_short=MONTH_SHORT,
             receipts=receipts,
             item_previews=fetch_item_previews(db_path, [row["id"] for row in receipts]),
             error_message=request.args.get("error"),
@@ -2426,7 +2414,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             current_year=selected_year,
             available_years=available_years,
             monthly_totals=monthly_totals,
-            month_names=["Siječanj","Veljača","Ožujak","Travanj","Svibanj","Lipanj","Srpanj","Kolovoz","Rujan","Listopad","Studeni","Prosinac"],
+            month_names=MONTH_NAMES,
             format_date=_format_date_for_display,
         )
 
@@ -2451,14 +2439,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
 
         items = fetch_category_items_for_month(db_path, year, month, category)
 
-        month_names = [
-            "Siječanj","Veljača","Ožujak","Travanj","Svibanj","Lipanj",
-            "Srpanj","Kolovoz","Rujan","Listopad","Studeni","Prosinac",
-        ]
-        if 1 <= month <= 12:
-            month_name = month_names[month - 1]
-        else:
-            month_name = f"Mjesec {month}"
+        month_name = MONTH_NAMES[month - 1] if 1 <= month <= 12 else f"Mjesec {month}"
 
         total_amount = sum((item["total_price"] or 0.0) for item in items)
         back_url = url_for("index", year=year) + "#categories-section"
@@ -2501,9 +2482,6 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         upload_lang = default_lang
         upload_model = default_model
 
-        upload_dir = UPLOAD_DIR
-        os.makedirs(upload_dir, exist_ok=True)
-
         # --- Ručni unos bez slike ---
         if manual_entry and not upload_files:
             manual_identifier = f"manual://{int(datetime.now().timestamp() * 1000)}_{uuid4().hex[:6]}"
@@ -2544,19 +2522,8 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         received_bytes = 0
         client_hashed = 0
         for upload_file, client_hash in upload_pairs:
-            original_name = secure_filename(upload_file.filename)
-            if not original_name:
-                original_name = "receipt.png"
-
-            name, ext = os.path.splitext(original_name)
-            if not ext:
-                ext = ".png"
-
-            # Jedinstveni sufiks: timestamp + par znakova iz UUID-a
-            unique_suffix = f"{int(datetime.now().timestamp() * 1000)}_{uuid4().hex[:6]}"
-            filename = f"{name}_{unique_suffix}{ext}"
-
-            temp_path = os.path.join(upload_dir, filename)
+            original_name = secure_filename(upload_file.filename) or "receipt.png"
+            temp_path = _unique_upload_path(original_name, ".png")
             upload_file.save(temp_path)
             received_bytes += os.path.getsize(temp_path)
 
@@ -2571,14 +2538,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             existing = find_receipt_by_hash(file_hash, db_path)
             if existing:
                 os.remove(temp_path)
-                duplicate_notices.append(
-                    {
-                        "name": original_name,
-                        "receipt_id": existing["id"],
-                        "date": existing["date"],
-                        "total": existing["total"],
-                    }
-                )
+                duplicate_notices.append(_duplicate_notice(original_name, existing))
                 continue
 
             upload_jobs.append((temp_path, None, file_hash))
@@ -2607,14 +2567,11 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             folder_path = network["onedrive"].get("folder_path") or ""
             return redirect(url_for("index", error=f"U OneDrive mapi {folder_path} nema slika računa."))
 
-        os.makedirs(UPLOAD_DIR, exist_ok=True)
         upload_jobs: List[tuple[str, Optional[str], Optional[str]]] = []
         duplicate_notices: List[dict] = []
         for item in images[:MAX_UPLOAD_FILES]:
             original_name = secure_filename(item.get("name", "")) or "receipt.jpg"
-            name, ext = os.path.splitext(original_name)
-            unique_suffix = f"{int(datetime.now().timestamp() * 1000)}_{uuid4().hex[:6]}"
-            temp_path = os.path.join(UPLOAD_DIR, f"{name}_{unique_suffix}{ext or '.jpg'}")
+            temp_path = _unique_upload_path(original_name, ".jpg")
             try:
                 onedrive_download(item, temp_path)
             except OneDriveError as exc:
@@ -2627,9 +2584,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             existing = find_receipt_by_hash(file_hash, db_path)
             if existing:
                 os.remove(temp_path)
-                duplicate_notices.append(
-                    {"name": original_name, "receipt_id": existing["id"], "date": existing["date"], "total": existing["total"]}
-                )
+                duplicate_notices.append(_duplicate_notice(original_name, existing))
                 _delete_onedrive_source(source_ref)
                 continue
             upload_jobs.append((temp_path, source_ref, file_hash))
@@ -2671,14 +2626,13 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             )
 
         # Skupi sve image fajlove iz tog foldera
-        exts = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".tif", ".tiff"}
         all_files = []
         for entry in sorted(os.listdir(abs_source)):
             full_path = os.path.join(abs_source, entry)
             if not os.path.isfile(full_path):
                 continue
             _, ext = os.path.splitext(entry)
-            if ext.lower() in exts:
+            if ext.lower() in _ONEDRIVE_IMPORTABLE_EXTS:
                 all_files.append(full_path)
 
         if not all_files:
@@ -2692,9 +2646,6 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         # Poštuj ograničenje MAX_UPLOAD_FILES
         image_paths = all_files[:MAX_UPLOAD_FILES]
 
-        upload_dir = UPLOAD_DIR
-        os.makedirs(upload_dir, exist_ok=True)
-
         upload_jobs: List[tuple[str, Optional[str], Optional[str]]] = []
         duplicate_notices: List[dict] = []
 
@@ -2707,25 +2658,11 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             file_hash = _sha256_of_file(src_path)
             existing = find_receipt_by_hash(file_hash, db_path)
             if existing:
-                duplicate_notices.append(
-                    {
-                        "name": original_name,
-                        "receipt_id": existing["id"],
-                        "date": existing["date"],
-                        "total": existing["total"],
-                    }
-                )
+                duplicate_notices.append(_duplicate_notice(original_name, existing))
                 _delete_onedrive_source(src_path)
                 continue
 
-            name, ext = os.path.splitext(original_name)
-            if not ext:
-                ext = ".png"
-
-            unique_suffix = f"{int(datetime.now().timestamp() * 1000)}_{uuid4().hex[:6]}"
-            filename = f"{name}_{unique_suffix}{ext}"
-
-            temp_path = os.path.join(upload_dir, filename)
+            temp_path = _unique_upload_path(original_name, ".png")
             # Kopiraj iz OneDrive foldera u uploads/
             shutil.copy2(src_path, temp_path)
             upload_jobs.append((temp_path, src_path, file_hash))
@@ -3018,14 +2955,14 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
 
         if image_path and not _is_placeholder(image_path):
             abs_path = os.path.abspath(image_path)
-            try:
-                if not _is_inside(abs_path, UPLOAD_DIR):  # putanja dolazi iz forme
-                    log_progress(f"Ne brišem sliku izvan uploads/: {abs_path}")
-                elif os.path.exists(abs_path):
-                    os.remove(abs_path)
-                    log_progress(f"Odbačen račun, obrisana slika: {abs_path}")
-            except OSError as exc:
-                log_progress(f"Ne mogu obrisati odbačenu sliku '{abs_path}': {exc}")
+            if not _is_inside(abs_path, UPLOAD_DIR):  # putanja dolazi iz forme
+                log_progress(f"Ne brišem sliku izvan uploads/: {abs_path}")
+            else:
+                _safe_remove(
+                    abs_path,
+                    f"Odbačen račun, obrisana slika: {abs_path}",
+                    f"Ne mogu obrisati odbačenu sliku '{abs_path}'",
+                )
 
         _delete_onedrive_source(request.form.get("source_path") or "")
 
@@ -3047,16 +2984,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             return redirect(url_for("receipt_detail", receipt_id=receipt_id))
 
         original_name = secure_filename(upload_file.filename) or "receipt.png"
-        name, ext = os.path.splitext(original_name)
-        if not ext:
-            ext = ".png"
-
-        unique_suffix = f"{int(datetime.now().timestamp() * 1000)}_{uuid4().hex[:6]}"
-        filename = f"receipt_{receipt_id}_{unique_suffix}{ext}"
-
-        upload_dir = UPLOAD_DIR
-        os.makedirs(upload_dir, exist_ok=True)
-        saved_path = os.path.join(upload_dir, filename)
+        saved_path = _unique_upload_path(original_name, ".png", stem=f"receipt_{receipt_id}")
         upload_file.save(saved_path)
 
         # Hash izvornih bajtova, prije nego što ih normalize/resize promijeni na disku
@@ -3286,14 +3214,14 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         delete_receipt_record(receipt_id, db_path)
 
         if image_path and not _is_placeholder(image_path):
-            try:
-                if not _is_inside(image_path, UPLOAD_DIR):
-                    log_progress(f"Ne brišem sliku izvan uploads/: {image_path}")
-                elif os.path.exists(image_path):
-                    os.remove(image_path)
-                    log_progress(f"Obrisan račun #{receipt_id}, obrisana slika: {image_path}")
-            except OSError as exc:
-                log_progress(f"Ne mogu obrisati sliku obrisanog računa '{image_path}': {exc}")
+            if not _is_inside(image_path, UPLOAD_DIR):
+                log_progress(f"Ne brišem sliku izvan uploads/: {image_path}")
+            else:
+                _safe_remove(
+                    image_path,
+                    f"Obrisan račun #{receipt_id}, obrisana slika: {image_path}",
+                    f"Ne mogu obrisati sliku obrisanog računa '{image_path}'",
+                )
 
         return redirect(url_for("index"))
 
