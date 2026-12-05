@@ -1818,7 +1818,7 @@ def _start_batch_or_redirect(
 # --- Mrežno mjesto za uvoz ("Učitaj slike računa iz mrežnog mjesta"): postavke + OneDrive (Microsoft Graph) ---
 # Postavke se uređuju na /settings i vrijede za gumb "Učitaj slike računa iz
 # mrežnog mjesta" (/import_onedrive).
-#   mode "local":    folder na disku (Linux putanja ili Windows "C:\..." -> /mnt/c/...)
+#   mode "local":    folder na disku (u WSL-u "C:\..." -> /mnt/c/..., na Windowsu obrnuto)
 #   mode "onedrive": mapa u OneDrive oblaku preko Microsoft Graph API-ja
 # Bez spremljenih postavki vrijedi ONEDRIVE_IMPORT_DIR iz .env (kao prije).
 NETWORK_SETTINGS_PATH = os.path.join(str(DATA_DIR), "network_import.json")
@@ -1846,14 +1846,31 @@ def _write_private_json(path: str, data: dict) -> None:
     os.replace(temp_path, path)
 
 
-def windows_to_wsl_path(value: str) -> str:
-    """'C:\\Users\\x' ili 'C:/Users/x' -> '/mnt/c/Users/x'; ostale putanje vraća nepromijenjene."""
-    text = (value or "").strip().strip('"')
+IS_WINDOWS = os.name == "nt"
+
+
+def _convert_path(text: str, windows: bool) -> str:
+    """Pretvorba putanje za zadani sustav (odvojeno od IS_WINDOWS radi testiranja)."""
+    text = (text or "").strip().strip('"')
+    if windows:
+        match = re.match(r"^/mnt/([A-Za-z])(?:/(.*))?$", text)
+        if not match:
+            return text
+        rest = (match.group(2) or "").strip("/").replace("/", "\\")
+        return f"{match.group(1).upper()}:\\" + rest
     match = re.match(r"^([A-Za-z]):(?:[\\/](.*))?$", text)
     if not match:
         return text
     rest = (match.group(2) or "").replace("\\", "/").strip("/")
     return f"/mnt/{match.group(1).lower()}" + (f"/{rest}" if rest else "")
+
+
+def to_local_path(value: str) -> str:
+    """Putanja iz forme ili spremljenih postavki u obliku koji vrijedi na sustavu
+    na kojem aplikacija radi: u WSL-u 'C:\\Users\\x' -> '/mnt/c/Users/x', na
+    Windowsu '/mnt/c/Users/x' -> 'C:\\Users\\x' (postavke spremljene u WSL-u
+    tako rade i nakon prelaska na Windows). Ostale putanje vraća nepromijenjene."""
+    return _convert_path(value, IS_WINDOWS)
 
 
 def load_network_settings() -> dict:
@@ -2138,7 +2155,7 @@ def _delete_onedrive_source(source_path: str) -> None:
         return
     abs_source = os.path.abspath(source_path)
     # source_path stiže i iz forme: briši samo unutar podešenih foldera za uvoz.
-    if not any(_is_inside(abs_source, windows_to_wsl_path(d)) or _is_inside(abs_source, d) for d in _allowed_source_dirs()):
+    if not any(_is_inside(abs_source, to_local_path(d)) or _is_inside(abs_source, d) for d in _allowed_source_dirs()):
         log_progress(f"Ne brišem izvornik izvan foldera za uvoz: {abs_source}")
         return
     _safe_remove(
@@ -2277,6 +2294,14 @@ def create_app(db_path: str, default_lang: str) -> Flask:
     app.jinja_env.globals["category_descriptions"] = CATEGORY_DESCRIPTIONS
     app.jinja_env.globals["currency_for"] = _currency_for_date
     app.jinja_env.globals["total_tolerance"] = TOTAL_TOLERANCE
+    # Uputa za polja s putanjom na Postavkama, prema sustavu na kojem aplikacija radi.
+    app.jinja_env.globals["path_help"] = Markup(
+        "Windows putanja (<code>C:\\Users\\...</code>); putanja iz WSL-a "
+        "(<code>/mnt/c/...</code>) pretvara se u <code>C:\\...</code>."
+        if IS_WINDOWS
+        else "Linux putanja (<code>/mnt/c/...</code>) ili Windows putanja "
+        "(<code>C:\\Users\\...</code>, pretvara se u <code>/mnt/c/...</code>)."
+    )
 
     def _icon_response() -> Response:
         return Response(
@@ -2565,7 +2590,7 @@ def create_app(db_path: str, default_lang: str) -> Flask:
         network = load_network_settings()
         if network["mode"] == "onedrive":
             return _import_from_onedrive_cloud(network)
-        source_dir = windows_to_wsl_path(network["local_path"] or ONEDRIVE_IMPORT_DIR or "")
+        source_dir = to_local_path(network["local_path"] or ONEDRIVE_IMPORT_DIR or "")
         upload_lang = default_lang
 
         if not source_dir:
@@ -2640,7 +2665,7 @@ def create_app(db_path: str, default_lang: str) -> Flask:
     @app.route("/settings", methods=["GET"])
     def settings_page() -> str:
         network = load_network_settings()
-        local_path = windows_to_wsl_path(network["local_path"])
+        local_path = to_local_path(network["local_path"])
         connected = onedrive_is_connected()
         browser = None
         browser_error = None
@@ -2651,7 +2676,7 @@ def create_app(db_path: str, default_lang: str) -> Flask:
                 browser_error = str(exc)
         flow = _onedrive_device_flow if request.args.get("flow") else None
         export = load_export_settings()
-        export_dir = windows_to_wsl_path(export["dir"])
+        export_dir = to_local_path(export["dir"])
         export_file = os.path.join(export_dir, export["filename"]) if export_dir else ""
         export_last = None
         if export_file and os.path.isfile(export_file):
@@ -2686,7 +2711,7 @@ def create_app(db_path: str, default_lang: str) -> Flask:
             current = load_export_settings()
             save_export_settings(False, current["dir"], current["filename"])
             return _settings_redirect(notice="Izvoz je isključen. Putanja i naziv izvještaja su sačuvani.")
-        export_dir = windows_to_wsl_path(request.form.get("export_dir") or "")
+        export_dir = to_local_path(request.form.get("export_dir") or "")
         filename, name_error = _clean_export_filename(request.form.get("export_filename"))
         if not export_dir:
             return _settings_redirect(error="Upiši putanju do foldera za izvoz.")
@@ -2703,7 +2728,7 @@ def create_app(db_path: str, default_lang: str) -> Flask:
     @app.route("/settings/local", methods=["POST"])
     def settings_save_local():
         raw = (request.form.get("local_path") or "").strip()
-        path = windows_to_wsl_path(raw)
+        path = to_local_path(raw)
         if not path:
             return _settings_redirect(error="Upiši putanju do foldera.")
         if not os.path.isdir(path):
@@ -5904,8 +5929,7 @@ SETTINGS_TEMPLATE = (
           {% if export.enabled %}<span class="warranty-pill active-pill">Uključeno</span>{% else %}<span class="warranty-pill">Isključeno</span>{% endif %}
         </div>
         <p class="small-text">
-          Linux putanja (<code>/mnt/c/...</code>) ili Windows putanja
-          (<code>C:\\Users\\...</code>, pretvara se u <code>/mnt/c/...</code>). Folder mora postojati.
+          {{ path_help }} Folder mora postojati.
           {% if not export.saved and export.dir %}
             Trenutna putanja dolazi iz varijable <code>MOBILE_EXPORT_DIR</code> (.env); kad je spremiš ovdje, vrijedi ova.
           {% endif %}
@@ -5956,8 +5980,7 @@ SETTINGS_TEMPLATE = (
           {% if network.mode == 'local' %}<span class="warranty-pill active-pill">Aktivno</span>{% endif %}
         </div>
         <p class="small-text">
-          Linux putanja (<code>/mnt/c/...</code>) ili Windows putanja
-          (<code>C:\\Users\\...</code>, pretvara se u <code>/mnt/c/...</code>).
+          {{ path_help }}
           Može biti i lokalno sinkronizirana OneDrive mapa.
         </p>
         <form method="post" action="{{ url_for('settings_save_local') }}">
@@ -6961,7 +6984,7 @@ def _mobile_export_path() -> Optional[str]:
     settings = load_export_settings()
     if not settings["enabled"] or not settings["dir"]:
         return None
-    return os.path.join(windows_to_wsl_path(settings["dir"]), settings["filename"])
+    return os.path.join(to_local_path(settings["dir"]), settings["filename"])
 
 
 def _refresh_mobile_export(db_path: str) -> Optional[str]:
@@ -7172,6 +7195,13 @@ def _repair_broken_image_paths(db_path: str, uploads_dir: str) -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    # Log je na hrvatskom (č, ć, đ). Na Windowsu se izlaz preusmjeren u datoteku
+    # (npr. zadatak pri prijavi) inače piše u kodnoj stranici sustava: cp1250 (hrvatske
+    # postavke) daje datoteku koja nije UTF-8, a cp1252 (zapadne) nema č/ć/đ pa bi takav
+    # redak srušio zahtjev. Zato uvijek UTF-8; u WSL-u to ništa ne mijenja.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     args = parse_args(argv)
 
     if args.db_path == DEFAULT_DB_PATH:
