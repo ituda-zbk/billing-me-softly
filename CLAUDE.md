@@ -67,7 +67,7 @@ Single source of truth: `CATEGORIES` in `receipt_ocr.py`, a list of `(name, desc
 
 ## Routes
 
-`/` dashboard (filters incl. `item_search`, year chart, category × month table), `/category_items`, `/upload`, `/import_onedrive`, `/batch/<id>` (+ `status.json`, `review`), `/receipt/save_new`, `/receipt/discard_new`, `/receipt/<id>` (view/edit), `/receipt/<id>/delete`, `/receipt/<id>/attach_image`, `/receipt/<id>/image`, `/preview_image`, `/rotate_image_action`, `/settings` (+ `local`, `onedrive/*`), `/export_mobile`, PWA (`/manifest.webmanifest`, `/sw.js`, `/icon-<size>.png`, `/favicon.*`). `/onedrive_status.json` is no longer called by the UI.
+`/` dashboard (filters incl. `item_search`, year chart, category × month table), `/category_items`, `/upload`, `/import_onedrive`, `/batch/<id>` (+ `status.json`, `review`), `/receipt/save_new`, `/receipt/discard_new`, `/receipt/<id>` (view/edit), `/receipt/<id>/delete`, `/receipt/<id>/attach_image`, `/receipt/<id>/image`, `/preview_image`, `/rotate_image_action`, `/settings` (+ `local`, `onedrive/*`), `/export_mobile`, PWA (`/manifest.webmanifest`, `/sw.js`, `/icon-<size>.png`, `/favicon.*`).
 
 ## Frontend
 

@@ -1488,14 +1488,6 @@ def _package_processed_entry(used_path: str, receipt: ReceiptData, source_path: 
     }
 
 
-def process_single_image(image_path: str, language: str, source_path: Optional[str] = None) -> dict:
-    # Hash IZVORNIH bajtova, prije nego što prepare_image_for_gemini nešto promijeni na disku.
-    image_hash = _sha256_of_file(image_path)
-    used_path = prepare_image_for_gemini(image_path)
-    receipt = build_receipt_data(used_path, language, image_hash=image_hash)
-    return _package_processed_entry(used_path, receipt, source_path)
-
-
 def _validate_image_readable(path: str) -> None:
     """Baca iznimku ako datoteka ne postoji, prazna je (0 bajtova) ili je PIL
     ne prepoznaje kao sliku. Koristi se da jedna neispravna slika (npr. 0-byte
@@ -2272,30 +2264,6 @@ def render_review_page(
 _ONEDRIVE_IMPORTABLE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".tif", ".tiff"}
 
 
-def _count_importable_onedrive_files(source_dir: Optional[str]) -> Optional[int]:
-    """Broj slikovnih datoteka spremnih za uvoz u zadanom folderu, ili None ako
-    folder nije zadan / ne postoji / nije čitljiv. Dijeljeno između početne
-    stranice (index) i /onedrive_status.json live-brojača."""
-    if not source_dir:
-        return None
-    abs_source = os.path.abspath(source_dir)
-    if not os.path.isdir(abs_source):
-        return None
-    try:
-        count = 0
-        for entry in os.listdir(abs_source):
-            full_path = os.path.join(abs_source, entry)
-            if not os.path.isfile(full_path):
-                continue
-            _, ext = os.path.splitext(entry)
-            if ext.lower() in _ONEDRIVE_IMPORTABLE_EXTS:
-                count += 1
-        return count
-    except OSError as exc:
-        log_progress(f"Ne mogu pročitati OneDrive folder '{abs_source}': {exc}")
-        return None
-
-
 def create_app(db_path: str, default_lang: str) -> Flask:
     app = Flask(__name__)
     app.jinja_env.globals["category_icon"] = category_icon
@@ -2432,15 +2400,6 @@ def create_app(db_path: str, default_lang: str) -> Flask:
             month_names=MONTH_NAMES,
             format_date=_format_date_for_display,
         )
-
-    @app.route("/onedrive_status.json", methods=["GET"])
-    def onedrive_status():
-        """Lagani live-brojač slika spremnih za uvoz (poll-a ga dashboard
-        svake par sekundi da ne mora reloadati cijelu stranicu — vidi
-        INDEX_TEMPLATE skriptu uz 'Učitaj slike računa iz foldera')."""
-        path = request.args.get("path") or ONEDRIVE_IMPORT_DIR or ""
-        count = _count_importable_onedrive_files(path)
-        return jsonify({"count": count})
 
     @app.route("/category_items", methods=["GET"])
     def category_items() -> str:
@@ -3836,13 +3795,6 @@ BASE_STYLE = """
 
   form { margin: 0; }
 
-  form .form-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.75rem 1rem;
-    align-items: flex-end;
-  }
-
   label {
     font-family: var(--font-display);
     font-size: 0.72rem;
@@ -3959,16 +3911,6 @@ BASE_STYLE = """
   .small-text {
     font-size: 0.8rem;
     color: var(--ink-soft);
-  }
-
-  .filters-inline {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.75rem 1rem;
-  }
-
-  .filters-inline label {
-    min-width: 150px;
   }
 
   /* --- Date picker: "Ledger Stamp Grid" kalendar helper za polja datuma --- */
@@ -4098,7 +4040,6 @@ BASE_STYLE = """
   @media (max-width: 768px) {
     .page { padding: 1.25rem; }
     .topbar { flex-direction: column; align-items: flex-start; gap: 0.5rem; }
-    .filters-inline label { width: 100%; }
     table { font-size: 0.8rem; display: block; overflow-x: auto; white-space: nowrap; }
     .date-picker-popup { width: calc(100vw - 2.5rem); }
   }
