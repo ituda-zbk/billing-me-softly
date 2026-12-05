@@ -57,7 +57,6 @@ Moze se postaviti kao prava environment varijabla (nacin se razlikuje po OS-u: `
 | `DEFAULT_RESIZE_MAX` | `(800, 1800)` | Maksimalna sirina i visina slike za pohranu (primjenjuje se kad se racun spremi) |
 | `CLIENT_RESIZE_FACTOR` | `0.50` | Preglednik prije slanja smanjuje sliku na ovaj udio sirine i visine |
 | `CLIENT_RESIZE_MIN_SHORT_SIDE` | `750` | Kraca stranica smanjene slike ne ide ispod ovoga (px) |
-| `ENABLE_IMAGE_NORMALIZATION` | `True` | Automatska korekcija EXIF orijentacije slike |
 | `DEFAULT_LANG` | `hrv` | Zadani jezik za OCR |
 
 ## Pokretanje

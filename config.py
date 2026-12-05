@@ -40,7 +40,6 @@ DEFAULT_RESIZE_MAX = (800, 1800)  # širina, visina
 # faktor određuje oštrinu slike koju dobije Gemini (do _GEMINI_IMAGE_MAX_SIZE).
 CLIENT_RESIZE_FACTOR = 0.50
 CLIENT_RESIZE_MIN_SHORT_SIDE = 750
-ENABLE_IMAGE_NORMALIZATION = True
 
 # --- UI defaulti ---
 DEFAULT_LANG = "hrv"

@@ -38,7 +38,6 @@ from config import (
     DEFAULT_RESIZE_MAX,
     CLIENT_RESIZE_FACTOR,
     CLIENT_RESIZE_MIN_SHORT_SIDE,
-    ENABLE_IMAGE_NORMALIZATION,
     GEMINI_API_KEY_ENV,
     GEMINI_MODEL,
     GEMINI_ENDPOINT,
@@ -1472,8 +1471,7 @@ def serialise_receipt(data: ReceiptData) -> dict:
 
 
 def prepare_image_for_gemini(image_path: str) -> str:
-    if ENABLE_IMAGE_NORMALIZATION:
-        normalize_image_orientation(image_path)
+    normalize_image_orientation(image_path)
     image_path = ensure_gemini_compatible_image(image_path)
     resize_image(image_path, max_size=_GEMINI_IMAGE_MAX_SIZE)
     return image_path
@@ -1669,7 +1667,6 @@ def _cleanup_expired_batches() -> None:
 def _create_batch(
     jobs: List[tuple[str, Optional[str], Optional[str]]],
     lang: str,
-    model: str,
     stored_verb: str,
     duplicates: Optional[List[dict]] = None,
 ) -> str:
@@ -1687,7 +1684,6 @@ def _create_batch(
             "id": batch_id,
             "created_at": time.time(),
             "lang": lang,
-            "model": model,
             "stored_verb": stored_verb,
             "files": files,
             "duplicates": duplicates or [],
@@ -1798,7 +1794,6 @@ def _start_batch_or_redirect(
     upload_jobs: List[tuple[str, Optional[str], Optional[str]]],
     duplicate_notices: List[dict],
     upload_lang: str,
-    upload_model: str,
     stored_verb: str,
 ):
     """Zajednička logika za /upload i /import_onedrive nakon što su datoteke
@@ -1815,7 +1810,7 @@ def _start_batch_or_redirect(
       dretve), a /batch/<id> pokaže isti taj popis, samo bez OCR tablice.
     """
     batch_id = _create_batch(
-        upload_jobs, upload_lang, upload_model, stored_verb, duplicates=duplicate_notices
+        upload_jobs, upload_lang, stored_verb, duplicates=duplicate_notices
     )
     if upload_jobs:
         threading.Thread(
@@ -2182,7 +2177,6 @@ def _render_pending_entry_page(
     entry: dict,
     pending_payloads: List[dict],
     upload_lang: str,
-    upload_model: str,
     extra_progress: Optional[List[str]] = None,
 ) -> str:
     """Prikaži jedan već-obrađen (ali još nespremljen) račun za review.
@@ -2215,7 +2209,6 @@ def _render_pending_entry_page(
         base_payload=entry["payload"],
         progress=extra_progress or [],
         default_lang=upload_lang,
-        default_model=upload_model,
         pending_payloads=pending_payloads,
         pending_count=len(pending_payloads),
         rotate_target=rotate_target,
@@ -2227,19 +2220,18 @@ def _render_pending_entry_page(
 
 
 def _render_next_pending_entry(
-    pending_payloads: List[dict], upload_lang: str, upload_model: str
+    pending_payloads: List[dict], upload_lang: str
 ) -> str:
     """Skida sljedeći račun s pending liste (in-place) i prikazuje ga za review."""
     next_entry = pending_payloads.pop(0)
     resize_image(next_entry["image_path"])
-    return _render_pending_entry_page(next_entry, pending_payloads, upload_lang, upload_model)
+    return _render_pending_entry_page(next_entry, pending_payloads, upload_lang)
 
 
 def render_review_page(
     processed_entries: List[dict],
     batch_errors: List[str],
     upload_lang: str,
-    upload_model: str,
 ) -> str:
     """Prikaži prvi obrađeni račun za pregled; ostali čekaju u pending listi."""
     first_entry = processed_entries[0]
@@ -2250,7 +2242,7 @@ def render_review_page(
         extra_progress.append(f"⚠ Neuspjelo ({len(batch_errors)}): " + "; ".join(batch_errors))
 
     return _render_pending_entry_page(
-        first_entry, pending_entries, upload_lang, upload_model, extra_progress
+        first_entry, pending_entries, upload_lang, extra_progress
     )
 
 
@@ -2281,7 +2273,7 @@ def _count_importable_onedrive_files(source_dir: Optional[str]) -> Optional[int]
         return None
 
 
-def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
+def create_app(db_path: str, default_lang: str) -> Flask:
     app = Flask(__name__)
     app.jinja_env.globals["category_icon"] = category_icon
     app.jinja_env.globals["category_icon_map"] = {
@@ -2480,7 +2472,6 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             return redirect(url_for("index"))
 
         upload_lang = default_lang
-        upload_model = default_model
 
         # --- Ručni unos bez slike ---
         if manual_entry and not upload_files:
@@ -2507,7 +2498,6 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
                 base_payload=empty_payload,
                 progress=[],
                 default_lang=upload_lang,
-                default_model=upload_model,
                 pending_payloads=[],
                 pending_count=0,
                 rotate_target=None,
@@ -2548,7 +2538,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             f" (hash iz preglednika za {client_hashed})"
         )
         return _start_batch_or_redirect(
-            upload_jobs, duplicate_notices, upload_lang, upload_model, "spremljeno"
+            upload_jobs, duplicate_notices, upload_lang, "spremljeno"
         )
 
     def _import_from_onedrive_cloud(network: dict):
@@ -2591,7 +2581,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         if not upload_jobs and not duplicate_notices:
             return redirect(url_for("index", error="Nijednu sliku iz OneDrive mape nije bilo moguće preuzeti."))
         return _start_batch_or_redirect(
-            upload_jobs, duplicate_notices, default_lang, default_model, "preuzeto"
+            upload_jobs, duplicate_notices, default_lang, "preuzeto"
         )
 
     @app.route("/import_onedrive", methods=["POST"])
@@ -2606,7 +2596,6 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             return _import_from_onedrive_cloud(network)
         source_dir = windows_to_wsl_path(network["local_path"] or ONEDRIVE_IMPORT_DIR or "")
         upload_lang = default_lang
-        upload_model = default_model
 
         if not source_dir:
             return redirect(
@@ -2668,7 +2657,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             upload_jobs.append((temp_path, src_path, file_hash))
 
         return _start_batch_or_redirect(
-            upload_jobs, duplicate_notices, upload_lang, upload_model, "kopirano"
+            upload_jobs, duplicate_notices, upload_lang, "kopirano"
         )
 
     # --- Postavke mrežnog mjesta (/settings) ---
@@ -2842,7 +2831,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             return redirect(url_for("index", error=error_msg))
 
         return render_review_page(
-            processed_entries, batch_errors, batch["lang"], batch["model"]
+            processed_entries, batch_errors, batch["lang"]
         )
 
     def _index_after_upload() -> Response:
@@ -2905,7 +2894,6 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
                 base_payload=updated_payload,
                 progress=[],
                 default_lang=default_lang,
-                default_model=default_model,
                 pending_payloads=pending_payloads,
                 pending_count=len(pending_payloads),
                 rotate_target=(preview_image_path if preview_image_path and not _is_placeholder(preview_image_path) else None),
@@ -2931,7 +2919,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             resize_image(image_path)
 
         if pending_payloads:
-            return _render_next_pending_entry(pending_payloads, default_lang, default_model)
+            return _render_next_pending_entry(pending_payloads, default_lang)
 
         # Pregledan je zadnji račun iz niza: učitavanje je završeno.
         return _index_after_upload()
@@ -2967,7 +2955,7 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
         _delete_onedrive_source(request.form.get("source_path") or "")
 
         if pending_payloads:
-            return _render_next_pending_entry(pending_payloads, default_lang, default_model)
+            return _render_next_pending_entry(pending_payloads, default_lang)
 
         # Zadnji račun iz niza je odbačen, a raniji iz istog niza su možda spremljeni.
         return _index_after_upload()
@@ -3070,7 +3058,6 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             items = base_payload.get("items", [])
 
             resolved_lang = request.form.get("default_lang") or default_lang
-            resolved_model = request.form.get("default_model") or default_model
 
             preview_image_mtime = None
             if preview_image_path and os.path.exists(preview_image_path):
@@ -3095,7 +3082,6 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
                 base_payload=base_payload,
                 progress=[],
                 default_lang=resolved_lang,
-                default_model=resolved_model,
                 pending_payloads=pending_payloads,
                 pending_count=len(pending_payloads),
                 rotate_target=rotate_target,
@@ -3162,7 +3148,6 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
                     preview_image_mtime=preview_image_mtime,
                     base_payload=updated_payload,
                     default_lang=default_lang,
-                    default_model=default_model,
                     pending_payloads=[],
                     pending_count=0,
                     rotate_target=rotate_target,
@@ -3194,7 +3179,6 @@ def create_app(db_path: str, default_lang: str, default_model: str) -> Flask:
             preview_image_mtime=preview_image_mtime,
             base_payload=data,
             default_lang=default_lang,
-            default_model=default_model,
             pending_payloads=[],
             pending_count=0,
             rotate_target=rotate_target,
@@ -5389,7 +5373,6 @@ DETAIL_TEMPLATE = (
               <input type="hidden" name="base_payload" value='{{ base_payload | tojson }}' />
               <input type="hidden" name="pending_payloads" value='{{ pending_payloads | tojson }}' />
               <input type="hidden" name="default_lang" value="{{ default_lang }}" />
-              <input type="hidden" name="default_model" value="{{ default_model }}" />
               <input type="hidden" name="source_path" value="{{ source_path or '' }}" />
 
               <button class="button button-secondary" type="submit" name="direction" value="left">
@@ -7192,7 +7175,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.serve:
         log_progress(f"Pokrećem web poslužitelj na http://{args.host}:{args.port}")
-        app = create_app(args.db_path, args.lang, GEMINI_MODEL)
+        app = create_app(args.db_path, args.lang)
         app.run(host=args.host, port=args.port, debug=False, threaded=True)
         return 0
 
