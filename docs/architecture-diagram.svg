@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 880" width="1400" height="880" role="img" aria-labelledby="title desc">
+<title id="title">Billing Me Softly — architecture</title>
+<desc id="desc">Receipt photos come from the browser, an import folder or OneDrive into the Flask app, which skips exact duplicates and starts a background batch. The batch prepares images and sends up to five per request to Google Gemini; parsed receipts go back to the review form, are saved to SQLite, shown on the dashboard and exported to a phone HTML page.</desc>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 Z" fill="#3d4842"/></marker>
+<marker id="a-start" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 Z" fill="#3d4842"/></marker>
+<style>
+text { font-family: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif; fill: #1c2620; }
+.h { font-size: 22px; font-weight: 600; }
+.g { font-size: 14px; font-weight: 600; fill: #5b6660; }
+.t { font-size: 14px; font-weight: 600; }
+.d { font-size: 12px; fill: #3d4842; }
+.l { font-size: 11.5px; fill: #3d4842; font-style: italic; paint-order: stroke; stroke: #ffffff; stroke-width: 4px; stroke-linejoin: round; }
+</style>
+</defs>
+<rect width="1400" height="880" fill="#ffffff"/>
+<text x="30" y="40" class="h">Billing Me Softly — architecture</text>
+<text x="30" y="62" class="d">receipt_ocr.py: one Flask app · data in ~/BillingMeSoftly (DATA_DIR)</text>
+<rect x="30" y="120" width="210" height="84" rx="6" fill="#f1f3ee" stroke="#1c2620" stroke-width="1.4"/>
+<text x="42" y="141" class="t">Browser or phone</text>
+<text x="42" y="160" class="d">shrinks photo to 50 %,</text>
+<text x="42" y="176" class="d">sends sha256 of the original</text>
+<text x="42" y="192" class="d">uses every page of the app</text>
+<rect x="30" y="260" width="210" height="68" rx="6" fill="#f1f3ee" stroke="#1c2620" stroke-width="1.4"/>
+<text x="42" y="281" class="t">Import folder</text>
+<text x="42" y="300" class="d">folder on disk or a synced</text>
+<text x="42" y="316" class="d">OneDrive folder</text>
+<rect x="30" y="370" width="210" height="68" rx="6" fill="#eef4fb" stroke="#2a78d6" stroke-width="1.4"/>
+<text x="42" y="391" class="t">OneDrive cloud</text>
+<text x="42" y="410" class="d">Microsoft Graph API,</text>
+<text x="42" y="426" class="d">device-code sign-in</text>
+<rect x="280" y="90" width="360" height="720" rx="10" fill="#f6f7f3" stroke="#c4c9bf" stroke-width="1.2"/>
+<text x="294" y="114" class="g">Flask app — create_app()</text>
+<rect x="300" y="126" width="320" height="84" rx="6" fill="#ffffff" stroke="#5b6660" stroke-width="1.4"/>
+<text x="312" y="147" class="t">/upload · /import_onedrive</text>
+<text x="312" y="166" class="d">saves files to uploads/</text>
+<text x="312" y="182" class="d">sha256 of raw bytes → find_receipt_by_hash()</text>
+<text x="312" y="198" class="d">exact duplicates skipped before OCR</text>
+<rect x="300" y="236" width="320" height="68" rx="6" fill="#ffffff" stroke="#5b6660" stroke-width="1.4"/>
+<text x="312" y="257" class="t">/batch/&lt;id&gt;</text>
+<text x="312" y="276" class="d">_start_batch_or_redirect()</text>
+<text x="312" y="292" class="d">live status per image (status.json)</text>
+<rect x="300" y="330" width="320" height="68" rx="6" fill="#ffffff" stroke="#5b6660" stroke-width="1.4"/>
+<text x="312" y="351" class="t">/settings</text>
+<text x="312" y="370" class="d">import source: folder or OneDrive</text>
+<text x="312" y="386" class="d">saved in network_import.json</text>
+<rect x="300" y="424" width="320" height="68" rx="6" fill="#ffffff" stroke="#5b6660" stroke-width="1.4"/>
+<text x="312" y="445" class="t">Review form</text>
+<text x="312" y="464" class="d">/receipt/save_new · /receipt/discard_new</text>
+<text x="312" y="480" class="d">_render_detail(), next receipt from the form</text>
+<rect x="300" y="534" width="320" height="68" rx="6" fill="#ffffff" stroke="#5b6660" stroke-width="1.4"/>
+<text x="312" y="555" class="t">Dashboard  /</text>
+<text x="312" y="574" class="d">year chart · category × month table</text>
+<text x="312" y="590" class="d">/category_items · /receipt/&lt;id&gt; edit</text>
+<rect x="300" y="700" width="320" height="52" rx="6" fill="#ffffff" stroke="#5b6660" stroke-width="1.4"/>
+<text x="312" y="721" class="t">/export_mobile</text>
+<text x="312" y="740" class="d">also runs after the last reviewed receipt</text>
+<rect x="700" y="90" width="340" height="440" rx="10" fill="#f6f7f3" stroke="#c4c9bf" stroke-width="1.2"/>
+<text x="714" y="114" class="g">Background batch thread</text>
+<rect x="720" y="126" width="300" height="52" rx="6" fill="#ffffff" stroke="#5b6660" stroke-width="1.4"/>
+<text x="732" y="147" class="t">process_images_batch()</text>
+<text x="732" y="166" class="d">chunks of 5 images = 1 Gemini request</text>
+<rect x="720" y="206" width="300" height="84" rx="6" fill="#ffffff" stroke="#5b6660" stroke-width="1.4"/>
+<text x="732" y="227" class="t">process_image_chunk()</text>
+<text x="732" y="246" class="d">_validate_image_readable()</text>
+<text x="732" y="262" class="d">prepare_image_for_gemini():</text>
+<text x="732" y="278" class="d">EXIF fix, HEIC→JPEG, ≤1400×2600</text>
+<rect x="720" y="318" width="300" height="52" rx="6" fill="#ffffff" stroke="#5b6660" stroke-width="1.4"/>
+<text x="732" y="339" class="t">call_gemini_vision_batch_parser()</text>
+<text x="732" y="358" class="d">results matched to images by index</text>
+<rect x="720" y="400" width="300" height="68" rx="6" fill="#ffffff" stroke="#5b6660" stroke-width="1.4"/>
+<text x="732" y="421" class="t">parse_llm_json(key=&quot;receipts&quot;)</text>
+<text x="732" y="440" class="d">_build_receipt_data_from_payload()</text>
+<text x="732" y="456" class="d">_resolve_receipt_date()</text>
+<path d="M720,612 A150.0,8 0 0 1 1020,612 V680 A150.0,8 0 0 1 720,680 Z" fill="#fdf6ea" stroke="#b7791f" stroke-width="1.4"/>
+<path d="M720,612 A150.0,8 0 0 0 1020,612" fill="none" stroke="#b7791f" stroke-width="1.4"/>
+<text x="732" y="637" class="t">receipts.db (SQLite)</text>
+<text x="732" y="656" class="d">receipts · receipt_items</text>
+<text x="732" y="672" class="d">manual:// and excel:// = no image</text>
+<rect x="1110" y="206" width="260" height="68" rx="6" fill="#fdf6ea" stroke="#b7791f" stroke-width="1.4"/>
+<text x="1122" y="227" class="t">uploads/</text>
+<text x="1122" y="246" class="d">receipt images</text>
+<text x="1122" y="262" class="d">shrunk to 800×1800 after save</text>
+<rect x="1110" y="310" width="260" height="68" rx="6" fill="#eef4fb" stroke="#2a78d6" stroke-width="1.4"/>
+<text x="1122" y="331" class="t">Google Gemini API</text>
+<text x="1122" y="350" class="d">GEMINI_MODEL (3.5-flash-lite)</text>
+<text x="1122" y="366" class="d">rate limit · daily quota stops batch</text>
+<rect x="1110" y="700" width="260" height="52" rx="6" fill="#fdf6ea" stroke="#b7791f" stroke-width="1.4"/>
+<text x="1122" y="721" class="t">Racuni.html</text>
+<text x="1122" y="740" class="d">phone export, MOBILE_EXPORT_DIR</text>
+<path d="M240,150 L300,150" fill="none" stroke="#3d4842" stroke-width="1.4" marker-end="url(#a)"/>
+<text x="270" y="142" class="l" text-anchor="middle">photos</text>
+<path d="M240,294 L262,294 L262,174 L300,174" fill="none" stroke="#3d4842" stroke-width="1.4" marker-end="url(#a)"/>
+<path d="M240,404 L276,404 L276,194 L300,194" fill="none" stroke="#3d4842" stroke-width="1.4" marker-end="url(#a)"/>
+<path d="M300,458 L135,458 L135,438" fill="none" stroke="#3d4842" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#a)"/>
+<text x="145" y="478" class="l" text-anchor="start">original deleted</text>
+<text x="145" y="492" class="l" text-anchor="start">after save or discard</text>
+<text x="145" y="506" class="l" text-anchor="start">(file or OneDrive item)</text>
+<path d="M460,210 L460,236" fill="none" stroke="#3d4842" stroke-width="1.4" marker-end="url(#a)"/>
+<path d="M620,270 L720,152" fill="none" stroke="#3d4842" stroke-width="1.4" marker-end="url(#a)"/>
+<text x="668" y="182" class="l" text-anchor="middle">start thread</text>
+<path d="M870,178 L870,206" fill="none" stroke="#3d4842" stroke-width="1.4" marker-end="url(#a)"/>
+<path d="M870,290 L870,318" fill="none" stroke="#3d4842" stroke-width="1.4" marker-end="url(#a)"/>
+<path d="M870,370 L870,400" fill="none" stroke="#3d4842" stroke-width="1.4" marker-end="url(#a)"/>
+<path d="M1020,248 L1110,240" fill="none" stroke="#3d4842" stroke-width="1.4" marker-end="url(#a)"/>
+<text x="1065" y="236" class="l" text-anchor="middle">shrink in place</text>
+<path d="M1020,344 L1110,344" fill="none" stroke="#3d4842" stroke-width="1.4" marker-start="url(#a-start)" marker-end="url(#a)"/>
+<text x="1065" y="337" class="l" text-anchor="middle">request</text>
+<text x="1065" y="361" class="l" text-anchor="middle">JSON</text>
+<path d="M720,434 L620,442" fill="none" stroke="#3d4842" stroke-width="1.4" marker-end="url(#a)"/>
+<text x="676" y="418" class="l" text-anchor="middle">receipts to review</text>
+<path d="M620,478 L662,478 L662,634 L720,634" fill="none" stroke="#3d4842" stroke-width="1.4" marker-end="url(#a)"/>
+<text x="672" y="560" class="l" text-anchor="start">save_receipt_to_db()</text>
+<path d="M720,666 L650,666 L650,568 L620,568" fill="none" stroke="#3d4842" stroke-width="1.4" marker-end="url(#a)"/>
+<text x="672" y="684" class="l" text-anchor="start">read</text>
+<path d="M620,726 L1110,726" fill="none" stroke="#3d4842" stroke-width="1.4" marker-end="url(#a)"/>
+<text x="870" y="718" class="l" text-anchor="middle">export_receipts_html()</text>
+<text x="30" y="842" class="d">Duplicates: exact sha256 match only. Images that fail OCR are removed from uploads/; originals stay in the import folder for a retry.</text>
+<text x="30" y="860" class="d">Every receipt is reviewed before it is saved. The app has no login: anyone who can reach the port can use it.</text>
+</svg>
