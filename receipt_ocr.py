@@ -2650,8 +2650,22 @@ def create_app(db_path: str, default_lang: str) -> Flask:
             except OneDriveError as exc:
                 browser_error = str(exc)
         flow = _onedrive_device_flow if request.args.get("flow") else None
+        export = load_export_settings()
+        export_dir = windows_to_wsl_path(export["dir"])
+        export_file = os.path.join(export_dir, export["filename"]) if export_dir else ""
+        export_last = None
+        if export_file and os.path.isfile(export_file):
+            stat = os.stat(export_file)
+            export_last = {
+                "time": datetime.fromtimestamp(stat.st_mtime).strftime("%d.%m.%Y %H:%M"),
+                "kb": max(1, round(stat.st_size / 1024)),
+            }
         return render_template_string(
             SETTINGS_TEMPLATE,
+            export=export,
+            export_file=export_file,
+            export_dir_ok=bool(export_dir) and os.path.isdir(export_dir),
+            export_last=export_last,
             network=network,
             local_path=local_path,
             local_ok=bool(local_path) and os.path.isdir(local_path),
@@ -2664,6 +2678,27 @@ def create_app(db_path: str, default_lang: str) -> Flask:
             notice_message=request.args.get("notice"),
             error_message=request.args.get("error"),
         )
+
+    @app.route("/settings/export", methods=["POST"])
+    def settings_save_export():
+        """Mjesto za izvoz izvještaja: "Spremi i izvezi sada" ili "Isključi izvoz"."""
+        if request.form.get("action") == "disable":
+            current = load_export_settings()
+            save_export_settings(False, current["dir"], current["filename"])
+            return _settings_redirect(notice="Izvoz je isključen. Putanja i naziv izvještaja su sačuvani.")
+        export_dir = windows_to_wsl_path(request.form.get("export_dir") or "")
+        filename, name_error = _clean_export_filename(request.form.get("export_filename"))
+        if not export_dir:
+            return _settings_redirect(error="Upiši putanju do foldera za izvoz.")
+        if name_error:
+            return _settings_redirect(error=name_error)
+        if not os.path.isdir(export_dir):
+            return _settings_redirect(error=f"Folder ne postoji ili nije dostupan: {export_dir}")
+        save_export_settings(True, export_dir, filename)
+        export_error = _refresh_mobile_export(db_path)
+        if export_error:
+            return _settings_redirect(error=f"Postavke su spremljene, ali izvoz nije uspio: {export_error}")
+        return _settings_redirect(notice=f"Izvještaj je zapisan: {os.path.join(export_dir, filename)}")
 
     @app.route("/settings/local", methods=["POST"])
     def settings_save_local():
@@ -2814,12 +2849,13 @@ def create_app(db_path: str, default_lang: str) -> Flask:
 
     @app.route("/export_mobile", methods=["POST"])
     def export_mobile() -> Response:
-        if not MOBILE_EXPORT_DIR:
-            return redirect(url_for("index", error="Izvoz nije uključen: MOBILE_EXPORT_DIR u config.py je prazan."))
+        out_path = _mobile_export_path()
+        if not out_path:
+            return redirect(url_for("index", error="Izvoz je isključen. Uključi ga u Postavkama (Mjesto za izvoz izvještaja)."))
         export_error = _refresh_mobile_export(db_path)
         if export_error:
             return redirect(url_for("index", error=f"Izvoz nije uspio: {export_error}"))
-        return redirect(url_for("index", notice=f"Izvoz je osvježen: {_mobile_export_path()}"))
+        return redirect(url_for("index", notice=f"Izvoz je osvježen: {out_path}"))
 
     @app.route("/receipt/save_new", methods=["POST"])
     def save_new_receipt() -> str:
@@ -4433,7 +4469,7 @@ INDEX_TEMPLATE = (
         <form method="post" action="{{ url_for('export_mobile') }}" style="margin:0;">
           <button class="button button-onbar" type="submit" title="Osvježi HTML izvoz svih računa za čitanje na mobitelu">Izvoz</button>
         </form>
-        <a class="button button-onbar" href="{{ url_for('settings_page') }}" title="Postavke mrežnog mjesta za uvoz">
+        <a class="button button-onbar" href="{{ url_for('settings_page') }}" title="Postavke uvoza i izvoza">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
           Postavke
         </a>
@@ -5854,13 +5890,55 @@ SETTINGS_TEMPLATE = (
     </div>
 
     <div class="page">
-      <h1>Mrežno mjesto za uvoz</h1>
+      {% if error_message %}<div class="alert alert-error">{{ error_message }}</div>{% endif %}
+      {% if notice_message %}<div class="alert alert-success">{{ notice_message }}</div>{% endif %}
+
+      <h1>Mjesto za izvoz izvještaja</h1>
+      <p class="small-text">
+        Gumb <strong>Izvoz</strong> na početnoj stranici i kraj svakog pregleda računa zapisuju
+        izvještaj sa svim računima (jedna HTML datoteka za čitanje na mobitelu) u ovaj folder.
+      </p>
+      <div class="card settings-card {{ 'is-active' if export.enabled else '' }}">
+        <div class="card-header">
+          <h2>Izvještaj za mobitel</h2>
+          {% if export.enabled %}<span class="warranty-pill active-pill">Uključeno</span>{% else %}<span class="warranty-pill">Isključeno</span>{% endif %}
+        </div>
+        <p class="small-text">
+          Linux putanja (<code>/mnt/c/...</code>) ili Windows putanja
+          (<code>C:\\Users\\...</code>, pretvara se u <code>/mnt/c/...</code>). Folder mora postojati.
+          {% if not export.saved and export.dir %}
+            Trenutna putanja dolazi iz varijable <code>MOBILE_EXPORT_DIR</code> (.env); kad je spremiš ovdje, vrijedi ova.
+          {% endif %}
+        </p>
+        <form method="post" action="{{ url_for('settings_save_export') }}">
+          <label>Putanja do foldera
+            <input type="text" name="export_dir" value="{{ export.dir }}"
+                   placeholder="C:\\Users\\ime\\OneDrive\\Izvjestaji" autocomplete="off" spellcheck="false" />
+          </label>
+          <label style="flex: 0 1 16rem;">Naziv izvještaja
+            <input type="text" name="export_filename" value="{{ export.filename }}"
+                   placeholder="Racuni.html" maxlength="100" autocomplete="off" spellcheck="false" />
+          </label>
+          <button class="button button-primary" type="submit" name="action" value="save">Spremi i izvezi sada</button>
+          {% if export.enabled %}
+            <button class="button button-secondary" type="submit" name="action" value="disable">Isključi izvoz</button>
+          {% endif %}
+        </form>
+        {% if export_file %}
+          <p class="small-text {{ 'status-ok' if export_dir_ok else 'status-bad' }}" style="margin-bottom:0;">
+            {{ export_file }} &mdash; {{ 'folder je dostupan' if export_dir_ok else 'folder nije dostupan' }}
+          </p>
+          <p class="small-text" style="margin-top:0.2rem; margin-bottom:0;">
+            Zadnji izvoz: {% if export_last %}{{ export_last.time }}, {{ export_last.kb }} KB{% else %}datoteka još ne postoji{% endif %}
+          </p>
+        {% endif %}
+      </div>
+
+      <h1 style="margin-top: 2rem;">Mjesto za uvoz</h1>
       <p class="small-text">
         Odakle gumb <strong>Učitaj slike računa iz mrežnog mjesta</strong> uzima slike.
         Uvezena slika se nakon spremanja ili odbacivanja računa briše s izvora.
       </p>
-      {% if error_message %}<div class="alert alert-error">{{ error_message }}</div>{% endif %}
-      {% if notice_message %}<div class="alert alert-success">{{ notice_message }}</div>{% endif %}
 
       <div class="alert alert-info">
         Trenutno:
@@ -6819,21 +6897,85 @@ def export_receipts_html(db_path: str, out_path: str) -> tuple[int, int]:
     return len(receipts), sum(len(r[6]) for r in receipts)
 
 
-def _mobile_export_path() -> str:
-    return os.path.join(MOBILE_EXPORT_DIR, MOBILE_EXPORT_FILENAME)
+# Mjesto za izvoz izvještaja (Postavke): folder i naziv datoteke spremaju se u
+# DATA_DIR/mobile_export.json. Dok ništa nije spremljeno, vrijede MOBILE_EXPORT_DIR
+# i MOBILE_EXPORT_FILENAME iz okoline/.env (prazan folder = izvoz isključen).
+# Zasebna datoteka, ne network_import.json: load_network_settings() zadržava samo
+# polja koja poznaje, pa bi spremanje postavki uvoza obrisalo postavke izvoza.
+EXPORT_SETTINGS_PATH = os.path.join(str(DATA_DIR), "mobile_export.json")
+_WINDOWS_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"} | {f"{p}{i}" for p in ("COM", "LPT") for i in range(1, 10)}
+
+
+def _clean_export_filename(raw: Optional[str]) -> tuple[str, Optional[str]]:
+    """Naziv izvještaja -> (naziv, None) ili ("", poruka greške). Bez ekstenzije
+    .html/.htm dodaje se .html. Pravila su Windowsova jer folder je obično na C:."""
+    name = (raw or "").strip()
+    if not name:
+        return "", "Upiši naziv izvještaja."
+    if "/" in name or "\\" in name or name in (".", ".."):
+        return "", "Naziv izvještaja je samo naziv datoteke, bez foldera (bez / i \\)."
+    if re.search(r'[<>:"|?*\x00-\x1f]', name):
+        return "", 'Naziv izvještaja ne smije sadržavati znakove < > : " | ? *'
+    if not name.lower().endswith((".html", ".htm")):
+        name += ".html"
+    stem = name.rsplit(".", 1)[0].rstrip(" .")
+    if not stem or stem.split(".")[0].upper() in _WINDOWS_RESERVED_NAMES:
+        return "", f"{name} nije dopušten naziv datoteke."
+    if len(name) > 100:
+        return "", "Naziv izvještaja je predug (najviše 100 znakova)."
+    return name, None
+
+
+def load_export_settings() -> dict:
+    """{"enabled", "dir", "filename", "saved"}; "saved" = postavke su spremljene u
+    Postavkama (inače su vrijednosti iz okoline/.env)."""
+    settings = {
+        "enabled": bool(MOBILE_EXPORT_DIR),
+        "dir": MOBILE_EXPORT_DIR,
+        "filename": MOBILE_EXPORT_FILENAME,
+        "saved": False,
+    }
+    try:
+        with open(EXPORT_SETTINGS_PATH, encoding="utf-8") as handle:
+            stored = json.load(handle)
+    except (OSError, ValueError):
+        return settings
+    if not isinstance(stored, dict):
+        return settings
+    settings["saved"] = True
+    settings["enabled"] = bool(stored.get("enabled"))
+    if isinstance(stored.get("dir"), str):
+        settings["dir"] = stored["dir"]
+    filename, error = _clean_export_filename(stored.get("filename"))
+    if not error:
+        settings["filename"] = filename
+    return settings
+
+
+def save_export_settings(enabled: bool, export_dir: str, filename: str) -> None:
+    _write_private_json(EXPORT_SETTINGS_PATH, {"enabled": enabled, "dir": export_dir, "filename": filename})
+
+
+def _mobile_export_path() -> Optional[str]:
+    """Puna putanja izvještaja, ili None kad je izvoz isključen."""
+    settings = load_export_settings()
+    if not settings["enabled"] or not settings["dir"]:
+        return None
+    return os.path.join(windows_to_wsl_path(settings["dir"]), settings["filename"])
 
 
 def _refresh_mobile_export(db_path: str) -> Optional[str]:
-    """Osvježi izvoz ako je MOBILE_EXPORT_DIR zadan. Vraća opis greške ili None.
+    """Osvježi izvoz ako je uključen. Vraća opis greške ili None.
     Nikad ne baca iznimku: pri učitavanju je račun u tom trenutku već spremljen
     i greška izvoza to ne smije prikazati kao neuspjeh spremanja."""
-    if not MOBILE_EXPORT_DIR:
+    out_path = _mobile_export_path()
+    if not out_path:
         return None
     try:
         with _mobile_export_lock:
-            receipt_count, item_count = export_receipts_html(db_path, _mobile_export_path())
+            receipt_count, item_count = export_receipts_html(db_path, out_path)
     except Exception as exc:
-        log_progress(f"Izvoz za mobitel nije uspio ({_mobile_export_path()}): {exc}")
+        log_progress(f"Izvoz za mobitel nije uspio ({out_path}): {exc}")
         return str(exc)
     log_progress(f"Izvoz za mobitel osvježen: {receipt_count} računa, {item_count} stavki.")
     return None
