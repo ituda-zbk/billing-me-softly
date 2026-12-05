@@ -43,6 +43,8 @@ Moze se postaviti kao prava environment varijabla (nacin se razlikuje po OS-u: `
 | `GEMINI_MAX_PARALLEL` | `1` | Broj paralelnih poziva prema Gemini API-ju (defaultno sekvencijalna obrada) |
 | `GEMINI_REQUESTS_PER_MINUTE` | `2` | Maksimalan broj zahtjeva po minuti (sliding window, 60 s) |
 | `GEMINI_MAX_429_RETRIES` | `4` | Broj ponovnih pokusaja kod rate limita (429) |
+| `GEMINI_IMAGES_PER_REQUEST` | `5` | Koliko slika ide u jedan Gemini zahtjev (dnevna kvota broji zahtjeve, ne slike) |
+| `MAX_UPLOAD_FILES` | `100` | Maksimalan broj slika po jednom uploadu ili uvozu iz mreznog mjesta |
 | `ONEDRIVE_IMPORT_DIR` | *(prazno)* | Putanja do OneDrive foldera za grupni uvoz racuna (npr. `C:\Users\<ime>\OneDrive\...` na Windowsu, ili put do lokalno sinkroniziranog foldera na Linuxu/macOS) |
 | `MOBILE_EXPORT_DIR` | *(prazno)* | Postojeći folder za `Racuni.html`, HTML izvoz svih računa za čitanje na mobitelu. Osvježava se kad se pregleda zadnji račun iz učitavanja i na gumb **Izvoz** (prazno = isključeno) |
 | `BILLING_DATA_DIR` | `~/BillingMeSoftly` | Gdje se sprema `receipts.db` i `uploads/`; promijeni samo ako zadana lokacija u home folderu ne odgovara |
@@ -53,7 +55,6 @@ Moze se postaviti kao prava environment varijabla (nacin se razlikuje po OS-u: `
 |-----------|-------------------|------|
 | `MAX_NEW_TOKENS` | `32768` | Gornja granica tokena koje Gemini generira u jednom odgovoru (stvarni limit: 8192 za jednu sliku, 4000 po slici za batch) |
 | `TOTAL_TOLERANCE` | `0.05` | Dopustena razlika (EUR) izmedu zbroja stavki i ukupnog iznosa |
-| `MAX_UPLOAD_FILES` | `20` | Maksimalan broj slika po jednom uploadu |
 | `DEFAULT_RESIZE_MAX` | `(800, 1800)` | Maksimalna sirina i visina slike za pohranu (primjenjuje se kad se racun spremi) |
 | `CLIENT_RESIZE_FACTOR` | `0.50` | Preglednik prije slanja smanjuje sliku na ovaj udio sirine i visine |
 | `CLIENT_RESIZE_MIN_SHORT_SIDE` | `750` | Kraca stranica smanjene slike ne ide ispod ovoga (px) |
