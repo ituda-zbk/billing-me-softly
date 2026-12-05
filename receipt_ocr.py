@@ -3673,6 +3673,14 @@ BASE_STYLE = """
     text-transform: uppercase;
   }
 
+  a.topbar-home {
+    display: block;
+    color: inherit;
+    text-decoration: none;
+  }
+  a.topbar-home:hover,
+  a.topbar-home:focus-visible { text-decoration: underline; text-underline-offset: 0.2em; }
+
   .topbar-subtitle {
     font-family: var(--font-display);
     font-size: 0.75rem;
@@ -4484,7 +4492,7 @@ INDEX_TEMPLATE = (
       <div class="topbar-brand">
         <img class="topbar-logo" src="{{ url_for('app_icon') }}" alt="" width="46" height="46" />
         <div>
-        <div class="topbar-title">Billing me softly</div>
+        <a class="topbar-title topbar-home" href="{{ url_for('index') }}" title="Početna">Billing me softly</a>
         <div class="topbar-subtitle">Evidencija troškova</div>
         <div class="topbar-barcode">{% for _ in range(28) %}<span></span>{% endfor %}</div>
         </div>
@@ -5204,12 +5212,12 @@ DETAIL_TEMPLATE = (
       <div class="topbar-brand">
         <img class="topbar-logo" src="{{ url_for('app_icon') }}" alt="" width="46" height="46" />
         <div>
-        <div class="topbar-title">Billing me softly</div>
+        <a class="topbar-title topbar-home" href="{{ url_for('index') }}" title="Početna">Billing me softly</a>
         <div class="topbar-subtitle">Uređivanje računa</div>
         </div>
       </div>
       <div class="topbar-actions">
-        <a class="button button-onbar" href="{{ url_for('index') }}">Natrag na popis</a>
+        <a class="button button-onbar" href="{{ url_for('index') }}">Natrag</a>
       </div>
     </div>
 
@@ -5773,7 +5781,7 @@ CATEGORY_ITEMS_TEMPLATE = (
       <div class="topbar-brand">
         <img class="topbar-logo" src="{{ url_for('app_icon') }}" alt="" width="46" height="46" />
         <div>
-        <div class="topbar-title">Billing me softly</div>
+        <a class="topbar-title topbar-home" href="{{ url_for('index') }}" title="Početna">Billing me softly</a>
         <div class="topbar-subtitle">Kategorija &middot; mjesečni pregled</div>
         </div>
       </div>
@@ -5905,7 +5913,7 @@ SETTINGS_TEMPLATE = (
       <div class="topbar-brand">
         <img class="topbar-logo" src="{{ url_for('app_icon') }}" alt="" width="46" height="46" />
         <div>
-        <div class="topbar-title">Billing me softly</div>
+        <a class="topbar-title topbar-home" href="{{ url_for('index') }}" title="Početna">Billing me softly</a>
         <div class="topbar-subtitle">Postavke</div>
         </div>
       </div>
@@ -6157,7 +6165,7 @@ BATCH_STATUS_TEMPLATE = (
       <div class="topbar-brand">
         <img class="topbar-logo" src="{{ url_for('app_icon') }}" alt="" width="46" height="46" />
         <div>
-        <div class="topbar-title">Billing me softly</div>
+        <a class="topbar-title topbar-home" href="{{ url_for('index') }}" title="Početna">Billing me softly</a>
         <div class="topbar-subtitle">Obrada u tijeku</div>
         </div>
       </div>
@@ -6171,7 +6179,7 @@ BATCH_STATUS_TEMPLATE = (
 
       <div id="done-banner" class="alert alert-success" style="display:none;"></div>
       <div id="expired-banner" class="alert alert-error" style="display:none;">
-        Obrada je istekla ili nije pronađena. <a class="cell-link" href="{{ url_for('index') }}">Natrag na početnu.</a>
+        Obrada je istekla ili nije pronađena. <a class="cell-link" href="{{ url_for('index') }}">Natrag.</a>
       </div>
 
       {% if duplicates %}
