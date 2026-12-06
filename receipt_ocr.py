@@ -3208,8 +3208,8 @@ def create_app(db_path: str, default_lang: str) -> Flask:
         # Oznaka nije putanja: abspath bi manual://<id> pretvorio u /…/manual:/<id>.
         updated_payload["image"] = image_path if _is_placeholder(image_path) else os.path.abspath(image_path)
 
-        # --- VALIDACIJA: datum & total (obavezni) + datum ne u budućnosti ---
-        error_msg = _validate_receipt_payload(updated_payload, require_date=True, require_total=True)
+        # --- VALIDACIJA: obavezna polja + datum ne u budućnosti ---
+        error_msg = _validate_receipt_payload(updated_payload)
         if error_msg:
             return _render_detail(
                 {"id": None, "image_path": image_path},
@@ -3421,8 +3421,8 @@ def create_app(db_path: str, default_lang: str) -> Flask:
         if request.method == "POST":
             updated_payload = apply_form_updates(data, request.form)
 
-            # --- VALIDACIJA: dopusti prazno, ali ne dopuštaj budući datum ---
-            form_error = _validate_receipt_payload(updated_payload, require_date=False, require_total=False)
+            # --- VALIDACIJA: ista obavezna polja kao pri spremanju novog računa ---
+            form_error = _validate_receipt_payload(updated_payload)
             if not form_error:
                 update_receipt_record(receipt_id, updated_payload, db_path)
                 return redirect(url_for("receipt_detail", receipt_id=receipt_id, saved=1))
@@ -4312,6 +4312,17 @@ BASE_STYLE = """
     color: var(--ink-soft);
   }
 
+  /* Oznaka obaveznog polja (*) i fusnota ispod obrasca */
+  .req { color: var(--stamp); font-weight: 700; }
+  /* label je globalno flex stupac; ovdje * mora ostati u istom retku */
+  .req-label { flex-direction: row; align-items: baseline; gap: 0.3rem; }
+  .form-footnote { margin: 0.6rem 0 0; }
+
+  /* Datum u filterima na početnoj: natpis iznad, polje + gumb kalendara u retku */
+  .date-filter { display: flex; flex-direction: column; gap: 0.3rem; }
+  .date-filter .date-field-row { display: flex; }
+  .date-filter .date-field-row input { flex: 1 1 auto; min-width: 0; width: 10.5rem; }
+
   /* --- Date picker: "Ledger Stamp Grid" kalendar helper za polja datuma --- */
   .date-field {
     position: relative;
@@ -4531,7 +4542,8 @@ BASE_STYLE = """
       width: 100%;
     }
     .panel-form { padding: 0.85rem; gap: 0.7rem; }
-    .panel-form label { width: 100%; }
+    .panel-form label, .panel-form .date-filter { width: 100%; }
+    .date-filter .date-picker-toggle { min-width: 44px; }
     .card { padding: 0.85rem; }
 
     /* Generička tablica -> kartice (dodaj class="table-cards" i data-label na <td>) */
@@ -4574,8 +4586,167 @@ BASE_STYLE = """
 """
 
 
+# Polje datuma s kalendarom. Predložak koji ga koristi počinje s
+# DATE_FIELD_MACRO (Jinja makro date_field) i prije </body> uključuje
+# DATE_PICKER_JS, koji oživi svaki .date-field na stranici. Kalendar upisuje
+# DD.MM.YYYY; budući dani su onemogućeni. CSS je u BASE_STYLE.
+DATE_FIELD_MACRO = """
+{%- macro date_field(name, value='', placeholder='', input_id='', required=false) -%}
+<div class="date-field">
+  <div class="date-field-row">
+    <input type="text"{% if input_id %} id="{{ input_id }}"{% endif %} name="{{ name }}" value="{{ value }}"
+           placeholder="{{ placeholder }}" autocomplete="off"{% if required %} required{% endif %} />
+    <button type="button" class="button button-secondary date-picker-toggle" aria-label="Otvori kalendar">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="18" rx="2" />
+        <line x1="16" y1="2" x2="16" y2="6" />
+        <line x1="8" y1="2" x2="8" y2="6" />
+        <line x1="3" y1="10" x2="21" y2="10" />
+      </svg>
+    </button>
+  </div>
+  <div class="date-picker-popup" hidden>
+    <div class="date-picker-header">
+      <button type="button" class="date-picker-nav date-picker-prev" aria-label="Prethodni mjesec">‹</button>
+      <span class="date-picker-title"></span>
+      <button type="button" class="date-picker-nav date-picker-next" aria-label="Sljedeći mjesec">›</button>
+    </div>
+    <div class="date-picker-weekdays">
+      <span>PON</span><span>UTO</span><span>SRI</span><span>ČET</span><span>PET</span><span>SUB</span><span>NED</span>
+    </div>
+    <div class="date-picker-grid"></div>
+  </div>
+</div>
+{%- endmacro %}
+"""
+
+DATE_PICKER_JS = r"""
+    <script>
+      (function () {
+        const MONTHS = ['Siječanj', 'Veljača', 'Ožujak', 'Travanj', 'Svibanj', 'Lipanj',
+          'Srpanj', 'Kolovoz', 'Rujan', 'Listopad', 'Studeni', 'Prosinac'];
+        function pad2(n) { return n < 10 ? '0' + n : '' + n; }
+        function toDateStr(y, m, d) { return y + '-' + pad2(m + 1) + '-' + pad2(d); }
+        function toDisplay(y, m, d) { return pad2(d) + '.' + pad2(m + 1) + '.' + y; }
+        // Prihvaća DD.MM.YYYY i YYYY-MM-DD (filteri na početnoj primaju oba oblika).
+        function parseValue(value) {
+          const text = (value || '').trim();
+          let match = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(text);
+          let y, m, d;
+          if (match) {
+            d = parseInt(match[1], 10); m = parseInt(match[2], 10) - 1; y = parseInt(match[3], 10);
+          } else {
+            match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(text);
+            if (!match) return null;
+            y = parseInt(match[1], 10); m = parseInt(match[2], 10) - 1; d = parseInt(match[3], 10);
+          }
+          const dt = new Date(y, m, d);
+          if (dt.getFullYear() !== y || dt.getMonth() !== m || dt.getDate() !== d) return null;
+          return { y: y, m: m, d: d };
+        }
+
+        const pickers = [];
+
+        function setup(wrapper) {
+          const input = wrapper.querySelector('input');
+          const toggleBtn = wrapper.querySelector('.date-picker-toggle');
+          const popup = wrapper.querySelector('.date-picker-popup');
+          const titleEl = wrapper.querySelector('.date-picker-title');
+          const gridEl = wrapper.querySelector('.date-picker-grid');
+          const now = new Date();
+          const todayStr = toDateStr(now.getFullYear(), now.getMonth(), now.getDate());
+          let selected = null;
+          let viewYear = now.getFullYear();
+          let viewMonth = now.getMonth();
+
+          function render() {
+            titleEl.textContent = MONTHS[viewMonth].toUpperCase() + ' ' + viewYear;
+            gridEl.innerHTML = '';
+            const startOffset = (new Date(viewYear, viewMonth, 1).getDay() + 6) % 7; // ponedjeljak = 0
+            const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+            const totalCells = Math.ceil((startOffset + daysInMonth) / 7) * 7;
+            const selectedStr = selected ? toDateStr(selected.y, selected.m, selected.d) : null;
+            let week = null;
+            for (let i = 0; i < totalCells; i++) {
+              if (i % 7 === 0) {
+                week = document.createElement('div');
+                week.className = 'date-picker-week';
+                gridEl.appendChild(week);
+              }
+              const cellDate = new Date(viewYear, viewMonth, i - startOffset + 1);
+              const cellStr = toDateStr(cellDate.getFullYear(), cellDate.getMonth(), cellDate.getDate());
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'date-picker-day';
+              btn.textContent = String(cellDate.getDate());
+              if (cellDate.getMonth() !== viewMonth) btn.classList.add('date-picker-day-outside');
+              if (cellStr === todayStr) btn.classList.add('date-picker-day-today');
+              if (cellStr === selectedStr) btn.classList.add('date-picker-day-selected');
+              if (cellStr > todayStr) {
+                btn.disabled = true;
+              } else {
+                btn.addEventListener('click', function () {
+                  selected = { y: cellDate.getFullYear(), m: cellDate.getMonth(), d: cellDate.getDate() };
+                  input.value = toDisplay(selected.y, selected.m, selected.d);
+                  input.dispatchEvent(new Event('input', { bubbles: true }));
+                  input.dispatchEvent(new Event('change', { bubbles: true }));
+                  close();
+                });
+              }
+              week.appendChild(btn);
+            }
+          }
+
+          function open() {
+            pickers.forEach(function (other) { if (other.wrapper !== wrapper) other.close(); });
+            selected = parseValue(input.value);
+            viewYear = selected ? selected.y : now.getFullYear();
+            viewMonth = selected ? selected.m : now.getMonth();
+            render();
+            popup.hidden = false;
+          }
+
+          function close() { popup.hidden = true; }
+
+          toggleBtn.addEventListener('click', function (event) {
+            event.stopPropagation();
+            if (popup.hidden) open(); else close();
+          });
+          wrapper.querySelector('.date-picker-prev').addEventListener('click', function () {
+            viewMonth -= 1;
+            if (viewMonth < 0) { viewMonth = 11; viewYear -= 1; }
+            render();
+          });
+          wrapper.querySelector('.date-picker-next').addEventListener('click', function () {
+            viewMonth += 1;
+            if (viewMonth > 11) { viewMonth = 0; viewYear += 1; }
+            render();
+          });
+          pickers.push({ wrapper: wrapper, popup: popup, toggleBtn: toggleBtn, close: close });
+        }
+
+        document.querySelectorAll('.date-field').forEach(setup);
+
+        document.addEventListener('click', function (event) {
+          pickers.forEach(function (p) {
+            if (!p.popup.hidden && !p.wrapper.contains(event.target)) p.close();
+          });
+        });
+        document.addEventListener('keydown', function (event) {
+          if (event.key !== 'Escape') return;
+          pickers.forEach(function (p) {
+            if (!p.popup.hidden) { p.close(); p.toggleBtn.focus(); }
+          });
+        });
+      })();
+    </script>
+"""
+
+
 INDEX_TEMPLATE = (
-    """
+    DATE_FIELD_MACRO
+    + """
 <!DOCTYPE html>
 <html lang="hr">
   <head>
@@ -5242,12 +5413,14 @@ INDEX_TEMPLATE = (
       {% if available_years and available_years|length > 0 %}
         <input type="hidden" name="year" value="{{ current_year }}" />
       {% endif %}
-      <label>Datum računa od:
-        <input type="text" name="date_from" value="{{ filters.date_from or '' }}" placeholder="YYYY-MM-DD ili DD.MM.YYYY" />
-      </label>
-      <label>Datum računa do:
-        <input type="text" name="date_to" value="{{ filters.date_to or '' }}" placeholder="YYYY-MM-DD ili DD.MM.YYYY" />
-      </label>
+      <div class="date-filter">
+        <label for="filter-date-from">Datum računa od:</label>
+        {{ date_field('date_from', filters.date_from or '', 'DD.MM.YYYY ili YYYY-MM-DD', 'filter-date-from') }}
+      </div>
+      <div class="date-filter">
+        <label for="filter-date-to">Datum računa do:</label>
+        {{ date_field('date_to', filters.date_to or '', 'DD.MM.YYYY ili YYYY-MM-DD', 'filter-date-to') }}
+      </div>
       <label>Minimalni iznos:
         <input type="text" name="total_min"
                value="{{ ('%.2f'|format(filters.total_min)).replace('.', ',') if filters.total_min is not none else '' }}" />
@@ -5364,6 +5537,9 @@ INDEX_TEMPLATE = (
       <p class="empty">Još nema obrađenih računa. Pokreni OCR kako bi se ovdje pojavili.</p>
     {% endif %}
     </div>
+"""
+    + DATE_PICKER_JS
+    + """
   </body>
 </html>
 """
@@ -5372,7 +5548,8 @@ INDEX_TEMPLATE = (
 
 
 DETAIL_TEMPLATE = (
-    """
+    DATE_FIELD_MACRO
+    + """
 <!DOCTYPE html>
 <html lang="hr">
   <head>
@@ -5688,40 +5865,8 @@ DETAIL_TEMPLATE = (
               <input type="hidden" name="source_path" value="{{ source_path or '' }}" />
             {% endif %}
 
-            <label>Datum:</label>
-            <div class="date-field" id="date-field">
-              <div class="date-field-row">
-                <input type="text"
-                       id="date-input"
-                       name="date"
-                       value="{{ format_date(data.date) }}"
-                       placeholder="npr. 01.03.2025"
-                       autocomplete="off" />
-                <button type="button"
-                        class="button button-secondary date-picker-toggle"
-                        id="date-picker-toggle"
-                        aria-label="Otvori kalendar">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                       stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="3" y="4" width="18" height="18" rx="2" />
-                    <line x1="16" y1="2" x2="16" y2="6" />
-                    <line x1="8" y1="2" x2="8" y2="6" />
-                    <line x1="3" y1="10" x2="21" y2="10" />
-                  </svg>
-                </button>
-              </div>
-              <div class="date-picker-popup" id="date-picker-popup" hidden>
-                <div class="date-picker-header">
-                  <button type="button" class="date-picker-nav" id="date-picker-prev" aria-label="Prethodni mjesec">‹</button>
-                  <span id="date-picker-title"></span>
-                  <button type="button" class="date-picker-nav" id="date-picker-next" aria-label="Sljedeći mjesec">›</button>
-                </div>
-                <div class="date-picker-weekdays">
-                  <span>PON</span><span>UTO</span><span>SRI</span><span>ČET</span><span>PET</span><span>SUB</span><span>NED</span>
-                </div>
-                <div class="date-picker-grid" id="date-picker-grid"></div>
-              </div>
-            </div>
+            <label class="req-label" for="date-input">Datum: <span class="req" aria-hidden="true">*</span></label>
+            {{ date_field('date', format_date(data.date), 'npr. 01.03.2025', 'date-input', required=true) }}
 
             <label>Vrijeme:</label>
             <input type="text"
@@ -5729,10 +5874,12 @@ DETAIL_TEMPLATE = (
                    value="{{ data.time or '' }}"
                    placeholder="HH:MM[:SS]" />
 
-            <label>Ukupno (€):</label>
+            <label class="req-label" for="total-input">Ukupno (€): <span class="req" aria-hidden="true">*</span></label>
             <input type="text"
+                   id="total-input"
                    name="total"
                    inputmode="decimal"
+                   required
                    value="{{ ('%.2f'|format(data.total)).replace('.', ',') if data.total is not none else '' }}" />
 
             <label class="label-checkbox" style="margin-top:0.6rem;">
@@ -5740,15 +5887,15 @@ DETAIL_TEMPLATE = (
               Jamstvo
             </label>
 
-            <h3 style="margin-top:1rem;">Stavke</h3>
+            <h3 style="margin-top:1rem;">Stavke <span class="req" aria-hidden="true">*</span></h3>
             <table id="items-table">
               <thead>
                 <tr>
-                  <th>Opis</th>
-                  <th>Kategorija</th>
+                  <th>Opis <span class="req" aria-hidden="true">*</span></th>
+                  <th>Kategorija <span class="req" aria-hidden="true">*</span></th>
                   <th>Količina</th>
                   <th>Jed. cijena</th>
-                  <th>Ukupna cijena</th>
+                  <th>Ukupna cijena <span class="req" aria-hidden="true">*</span></th>
                   <th></th>
                 </tr>
               </thead>
@@ -5758,13 +5905,18 @@ DETAIL_TEMPLATE = (
                   <td class="c-desc">
                     <input type="text"
                            name="item-description"
-                           value="{{ item.description }}" />
+                           value="{{ item.description }}"
+                           placeholder="Opis *"
+                           aria-label="Opis stavke"
+                           required />
                   </td>
                   <td class="c-cat">
                     <span class="cat-select">
                     <span class="cat-select-icon cat-tip" tabindex="0"
                           data-tip="{{ category_descriptions.get(item.category, '') }}">{{ category_icon(item.category) }}</span>
-                    <select name="item-category" title="{{ category_descriptions.get(item.category, '') }}">
+                    <select name="item-category" title="{{ category_descriptions.get(item.category, '') }}"
+                            aria-label="Kategorija stavke" required>
+                      <option value="" {% if item.category not in category_names %}selected{% endif %}>— kategorija * —</option>
                       {% for option in category_names %}
                         <option value="{{ option }}" title="{{ category_descriptions[option] }}" {% if item.category == option %}selected{% endif %}>
                           {{ option }}
@@ -5785,10 +5937,12 @@ DETAIL_TEMPLATE = (
                            inputmode="decimal"
                            value="{{ ('%.2f'|format(item.unit_price)).replace('.', ',') if item.unit_price is not none else '' }}" />
                   </td>
-                  <td class="c-total" data-label="Ukupno">
+                  <td class="c-total" data-label="Ukupno *">
                     <input type="text"
                            name="item-total-price"
                            inputmode="decimal"
+                           aria-label="Ukupna cijena stavke"
+                           required
                            value="{{ ('%.2f'|format(item.total_price)).replace('.', ',') if item.total_price is not none else '' }}" />
                   </td>
                   <td class="c-del">
@@ -5802,6 +5956,8 @@ DETAIL_TEMPLATE = (
             <div id="items-sum-wrapper">
               <span class="sum-badge" id="sum-badge" aria-live="polite"></span>
             </div>
+            <div class="alert alert-error" id="items-error" role="alert" hidden>Račun mora imati barem jednu stavku.</div>
+            <p class="small-text form-footnote"><span class="req">*</span> Obavezno polje.</p>
 
             <div class="actions">
               <button class="button button-secondary" type="button" id="add-item">Dodaj stavku</button>
@@ -5892,12 +6048,12 @@ DETAIL_TEMPLATE = (
           const tbody = document.getElementById('items-body');
           const row = document.createElement('tr');
           row.innerHTML = `
-            <td class="c-desc"><input type="text" name="item-description" /></td>
+            <td class="c-desc"><input type="text" name="item-description" placeholder="Opis *" aria-label="Opis stavke" required /></td>
             <td class="c-cat">
               <span class="cat-select">
-              <span class="cat-select-icon cat-tip" tabindex="0"
-                    data-tip="{{ category_descriptions[category_names[0]] }}">{{ category_icon(category_names[0]) }}</span>
-              <select name="item-category" title="{{ category_descriptions[category_names[0]] }}">
+              <span class="cat-select-icon cat-tip" tabindex="0" data-tip=""></span>
+              <select name="item-category" aria-label="Kategorija stavke" required>
+                <option value="" selected>— kategorija * —</option>
                 {% for option in category_names %}
                   <option value="{{ option }}" title="{{ category_descriptions[option] }}">{{ option }}</option>
                 {% endfor %}
@@ -5906,7 +6062,7 @@ DETAIL_TEMPLATE = (
             </td>
             <td class="c-qty" data-label="Količina"><input type="text" name="item-quantity" inputmode="decimal" /></td>
             <td class="c-unit" data-label="Jed. cijena"><input type="text" name="item-unit-price" inputmode="decimal" /></td>
-            <td class="c-total" data-label="Ukupno"><input type="text" name="item-total-price" inputmode="decimal" /></td>
+            <td class="c-total" data-label="Ukupno *"><input type="text" name="item-total-price" inputmode="decimal" aria-label="Ukupna cijena stavke" required /></td>
             <td class="c-del"><button type="button" class="button button-secondary" onclick="removeRow(this)">Obriši</button></td>
           `;
           tbody.appendChild(row);
@@ -5924,6 +6080,24 @@ DETAIL_TEMPLATE = (
         });
 
         document.addEventListener('DOMContentLoaded', recalcItemsSum);
+
+        // Barem jedna stavka (ostala obavezna polja provjerava preglednik preko "required").
+        document.addEventListener('submit', function (event) {
+          const form = event.target;
+          if (!form.querySelector('#items-body')) return;
+          if (event.submitter && event.submitter.formNoValidate) return;
+          const errorBox = document.getElementById('items-error');
+          const hasItems = form.querySelectorAll('#items-body tr').length > 0;
+          errorBox.hidden = hasItems;
+          if (!hasItems) {
+            event.preventDefault();
+            errorBox.scrollIntoView({ block: 'center' });
+          }
+        });
+
+        document.getElementById('add-item').addEventListener('click', function () {
+          document.getElementById('items-error').hidden = true;
+        });
 
         // Ikona i tooltip opisa lijevo od padajućeg izbornika prate odabranu kategoriju
         const CATEGORY_ICON_SVG = {{ category_icon_map|tojson }};
@@ -5949,142 +6123,11 @@ DETAIL_TEMPLATE = (
           document.querySelectorAll('select[name="item-category"]').forEach(syncCategoryIcon);
         });
 
-        // --- Kalendar helper za polje "Datum" ---
-        (function () {
-          const wrapper = document.getElementById('date-field');
-          if (!wrapper) return;
-
-          const input = document.getElementById('date-input');
-          const toggleBtn = document.getElementById('date-picker-toggle');
-          const popup = document.getElementById('date-picker-popup');
-          const titleEl = document.getElementById('date-picker-title');
-          const gridEl = document.getElementById('date-picker-grid');
-          const prevBtn = document.getElementById('date-picker-prev');
-          const nextBtn = document.getElementById('date-picker-next');
-
-          const MONTHS = ['Siječanj', 'Veljača', 'Ožujak', 'Travanj', 'Svibanj', 'Lipanj',
-            'Srpanj', 'Kolovoz', 'Rujan', 'Listopad', 'Studeni', 'Prosinac'];
-
-          function pad2(n) { return n < 10 ? '0' + n : '' + n; }
-
-          function toDateStr(y, m, d) { return y + '-' + pad2(m + 1) + '-' + pad2(d); }
-
-          function toDisplay(y, m, d) { return pad2(d) + '.' + pad2(m + 1) + '.' + y; }
-
-          function parseDisplay(value) {
-            const match = /^(\\d{1,2})\\.(\\d{1,2})\\.(\\d{4})$/.exec((value || '').trim());
-            if (!match) return null;
-            const d = parseInt(match[1], 10);
-            const m = parseInt(match[2], 10) - 1;
-            const y = parseInt(match[3], 10);
-            const dt = new Date(y, m, d);
-            if (dt.getFullYear() !== y || dt.getMonth() !== m || dt.getDate() !== d) return null;
-            return { y: y, m: m, d: d };
-          }
-
-          const now = new Date();
-          const todayStr = toDateStr(now.getFullYear(), now.getMonth(), now.getDate());
-
-          let selected = parseDisplay(input.value);
-          let viewYear = selected ? selected.y : now.getFullYear();
-          let viewMonth = selected ? selected.m : now.getMonth();
-
-          function render() {
-            titleEl.textContent = MONTHS[viewMonth].toUpperCase() + ' ' + viewYear;
-            gridEl.innerHTML = '';
-
-            const firstOfMonth = new Date(viewYear, viewMonth, 1);
-            const startOffset = (firstOfMonth.getDay() + 6) % 7; // ponedjeljak = 0
-            const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
-            const totalCells = Math.ceil((startOffset + daysInMonth) / 7) * 7;
-            const selectedStr = selected ? toDateStr(selected.y, selected.m, selected.d) : null;
-
-            let week = null;
-            for (let i = 0; i < totalCells; i++) {
-              if (i % 7 === 0) {
-                week = document.createElement('div');
-                week.className = 'date-picker-week';
-                gridEl.appendChild(week);
-              }
-
-              const cellDate = new Date(viewYear, viewMonth, i - startOffset + 1);
-              const cellStr = toDateStr(cellDate.getFullYear(), cellDate.getMonth(), cellDate.getDate());
-              const isOutside = cellDate.getMonth() !== viewMonth;
-              const isFuture = cellStr > todayStr;
-
-              const btn = document.createElement('button');
-              btn.type = 'button';
-              btn.className = 'date-picker-day';
-              btn.textContent = String(cellDate.getDate());
-
-              if (isOutside) btn.classList.add('date-picker-day-outside');
-              if (cellStr === todayStr) btn.classList.add('date-picker-day-today');
-              if (cellStr === selectedStr) btn.classList.add('date-picker-day-selected');
-
-              if (isFuture) {
-                btn.disabled = true;
-              } else {
-                btn.addEventListener('click', function () {
-                  selected = { y: cellDate.getFullYear(), m: cellDate.getMonth(), d: cellDate.getDate() };
-                  input.value = toDisplay(selected.y, selected.m, selected.d);
-                  input.dispatchEvent(new Event('input', { bubbles: true }));
-                  input.dispatchEvent(new Event('change', { bubbles: true }));
-                  closePopup();
-                });
-              }
-
-              week.appendChild(btn);
-            }
-          }
-
-          function openPopup() {
-            selected = parseDisplay(input.value);
-            viewYear = selected ? selected.y : now.getFullYear();
-            viewMonth = selected ? selected.m : now.getMonth();
-            render();
-            popup.hidden = false;
-          }
-
-          function closePopup() {
-            popup.hidden = true;
-          }
-
-          toggleBtn.addEventListener('click', function (event) {
-            event.stopPropagation();
-            if (popup.hidden) {
-              openPopup();
-            } else {
-              closePopup();
-            }
-          });
-
-          prevBtn.addEventListener('click', function () {
-            viewMonth -= 1;
-            if (viewMonth < 0) { viewMonth = 11; viewYear -= 1; }
-            render();
-          });
-
-          nextBtn.addEventListener('click', function () {
-            viewMonth += 1;
-            if (viewMonth > 11) { viewMonth = 0; viewYear += 1; }
-            render();
-          });
-
-          document.addEventListener('click', function (event) {
-            if (!popup.hidden && !wrapper.contains(event.target)) {
-              closePopup();
-            }
-          });
-
-          document.addEventListener('keydown', function (event) {
-            if (event.key === 'Escape' && !popup.hidden) {
-              closePopup();
-              toggleBtn.focus();
-            }
-          });
-        })();
       </script>
     </div>
+"""
+    + DATE_PICKER_JS
+    + """
   </body>
 </html>
 """
@@ -7173,36 +7216,46 @@ def _format_date_for_display(value: Optional[str]) -> str:
     return parsed.strftime("%d.%m.%Y") if parsed else str(value).strip()
 
 
-def _validate_receipt_payload(payload: dict, require_date: bool = False, require_total: bool = False) -> Optional[str]:
-    """
-    Validira polja datuma i ukupnog iznosa.
-    - Datum ne smije biti u budućnosti.
-    - Ako je require_date=True, datum je obavezan.
-    - Ako je require_total=True, total je obavezan.
-    Vraća string s porukom greške ili None ako je sve u redu.
-    """
-    today = datetime.today().date()
+def _validate_receipt_payload(payload: dict) -> Optional[str]:
+    """Obavezna polja pri spremanju novog i izmjeni postojećeg računa: datum
+    (ne u budućnosti), ukupno, barem jedna stavka, a svaka stavka s opisom,
+    kategorijom i ukupnom cijenom. Vraća poruku sa svim problemima ili None."""
+    problems: List[str] = []
 
-    # --- Datum ---
     date_str = payload.get("date")
-    if require_date and not date_str:
-        return "Datum je obavezno polje."
-
-    if date_str:
+    if not date_str:
+        problems.append("Datum je obavezno polje.")
+    else:
         try:
             # U payloadu je već normaliziran oblik 'YYYY-MM-DD'
             dt = datetime.strptime(date_str, "%Y-%m-%d").date()
         except ValueError:
-            return "Datum mora biti u formatu YYYY-MM-DD ili DD.MM.YYYY."
-        if dt > today:
-            return "Datum ne može biti veći od današnjeg."
+            problems.append("Datum mora biti u formatu DD.MM.YYYY ili YYYY-MM-DD.")
+        else:
+            if dt > datetime.today().date():
+                problems.append("Datum ne može biti veći od današnjeg.")
 
-    # --- Ukupno ---
-    total_val = payload.get("total")
-    if require_total and (total_val is None):
-        return "Ukupno (€) je obavezno polje."
+    if payload.get("total") is None:
+        problems.append("Ukupno (€) je obavezno polje.")
 
-    return None
+    items = payload.get("items") or []
+    if not items:
+        problems.append("Račun mora imati barem jednu stavku.")
+    for number, item in enumerate(items, start=1):
+        missing = []
+        if not (item.get("description") or "").strip():
+            missing.append("opis")
+        category = item.get("category")
+        if not category:
+            missing.append("kategorija")
+        elif category not in CATEGORY_DESCRIPTIONS:
+            problems.append(f"Stavka {number}: kategorija \"{category}\" ne postoji.")
+        if item.get("total_price") is None:
+            missing.append("ukupna cijena")
+        if missing:
+            problems.append(f"Stavka {number}: nedostaje {', '.join(missing)}.")
+
+    return " ".join(problems) or None
 
 
 def _build_receipt_data_from_payload(
@@ -7922,7 +7975,7 @@ def apply_form_updates(base_payload: dict, form_data) -> dict:
 
         updated_items.append(
             {
-                "description": desc_value or "N/A",
+                "description": desc_value,
                 "category": category_value,
                 "quantity": quantity_float,
                 "unit_price": unit_price_float,
