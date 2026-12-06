@@ -46,8 +46,10 @@ Then start the app the same way every time:
 |---|---|
 | **Windows** | double-click `start.bat` |
 | **macOS** | double-click `start.command` |
-| **Linux** | run `./start.sh` |
+| **Linux** | run `./start.sh` once; after that, *Billing me softly* is in your applications menu |
 | any OS | `python start.py` (`python3` on Linux/macOS) |
+
+Downloaded as a ZIP instead of cloned? The first double-click may be blocked because the files came from the internet: on Windows, SmartScreen → **More info → Run anyway**; on macOS, try to open `start.command` once, then **System Settings → Privacy & Security → Open Anyway**.
 
 The app runs from its own folder, `~/billing_me_softly_runtime` (override with `BMS_RUNTIME_DIR`), not from the folder you cloned or downloaded: every start copies changed app files there, so after a `git pull` the next start picks up the new version (if the server is already running, stop it first with `--stop`). The start scripts are copied too, so you can also start the app from that folder. The first start sets everything up: a private Python environment in `~/billing_me_softly_runtime/.venv` (your system Python is left alone), the dependencies from `requirements.txt`, the data folder `~/BillingMeSoftly`, and your API key, which it asks for once and stores in `~/BillingMeSoftly/.env`. Every start then runs the server in the background and opens the app in your browser at this computer's network address (for example `http://192.168.1.21:5000/`, the same address you can open on your phone) or, with no network, at `http://localhost:5000/`; if the app is already running, it just opens the browser.
 
@@ -57,7 +59,7 @@ python start.py --status      # is it running?
 python start.py --port 5001   # another port (or BMS_PORT / BMS_HOST in the environment or .env)
 ```
 
-The server log is in `~/BillingMeSoftly/logs/server.log`. After `git pull`, the next start reinstalls dependencies only if `requirements.txt` changed (stop the server first so the new code is loaded).
+If port 5000 is taken by another program (on macOS the AirPlay Receiver uses it), the launcher picks the next free port and remembers it as `BMS_PORT` in `~/BillingMeSoftly/.env`, so the address stays the same. The server log is in `~/BillingMeSoftly/logs/server.log`. After `git pull`, the next start reinstalls dependencies only if `requirements.txt` changed (stop the server first so the new code is loaded).
 
 Prefer to do it by hand?
 
@@ -72,6 +74,14 @@ Process a single image from the command line and store it in the database:
 ```bash
 python receipt_ocr.py /path/to/receipt.jpg
 ```
+
+### Using it from your phone
+
+Open the address the launcher printed (also shown under **Postavke → Pristup s drugih uređaja**) on a phone or tablet on the same network. If it doesn't load, this computer's firewall is blocking the port:
+
+- **Windows:** when Windows asks whether Python may communicate on networks, allow **Private networks**, and make sure your Wi-Fi is set as a *Private* network (Settings → Network & internet → Wi-Fi → your network → Network profile type). If you dismissed the question, allow `python.exe` under *Windows Security → Firewall & network protection → Allow an app through firewall*.
+- **macOS:** if the firewall is on, allow incoming connections for Python when asked (System Settings → Network → Firewall → Options).
+- **Linux:** with `ufw`, `sudo ufw allow 5000/tcp`; with `firewalld`, `sudo firewall-cmd --add-port=5000/tcp --permanent && sudo firewall-cmd --reload` (use your port if it isn't 5000).
 
 > **Security note:** the web UI has no login. By default the server listens on `0.0.0.0` so other devices on your network can use it. On a single machine, or on any untrusted network, run it with `--host 127.0.0.1` (with the launcher: `python start.py --host 127.0.0.1`, or permanently `BMS_HOST=127.0.0.1` in `~/BillingMeSoftly/.env`). Do not expose it to the internet.
 

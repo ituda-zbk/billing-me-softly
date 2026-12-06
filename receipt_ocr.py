@@ -13,6 +13,8 @@ import re
 import sqlite3
 import requests
 import shutil
+import ipaddress
+import socket
 import sys
 import threading
 import time
@@ -2069,30 +2071,37 @@ def _write_private_json(path: str, data: dict) -> None:
 
 
 IS_WINDOWS = os.name == "nt"
-
-
-def _convert_path(text: str, windows: bool) -> str:
-    """Pretvorba putanje za zadani sustav (odvojeno od IS_WINDOWS radi testiranja)."""
-    text = (text or "").strip().strip('"')
-    if windows:
-        match = re.match(r"^/mnt/([A-Za-z])(?:/(.*))?$", text)
-        if not match:
-            return text
-        rest = (match.group(2) or "").strip("/").replace("/", "\\")
-        return f"{match.group(1).upper()}:\\" + rest
-    match = re.match(r"^([A-Za-z]):(?:[\\/](.*))?$", text)
-    if not match:
-        return text
-    rest = (match.group(2) or "").replace("\\", "/").strip("/")
-    return f"/mnt/{match.group(1).lower()}" + (f"/{rest}" if rest else "")
+IS_MACOS = sys.platform == "darwin"
 
 
 def to_local_path(value: str) -> str:
-    """Putanja iz forme ili spremljenih postavki u obliku koji vrijedi na sustavu
-    na kojem aplikacija radi: u WSL-u 'C:\\Users\\x' -> '/mnt/c/Users/x', na
-    Windowsu '/mnt/c/Users/x' -> 'C:\\Users\\x' (postavke spremljene u WSL-u
-    tako rade i nakon prelaska na Windows). Ostale putanje vraća nepromijenjene."""
-    return _convert_path(value, IS_WINDOWS)
+    """Putanja iz forme ili spremljenih postavki: bez razmaka i navodnika oko nje
+    (Windows "Kopiraj kao putanju" dodaje navodnike), s ~ proširenim u korisnički
+    folder (npr. ~/Documents/Racuni na macOS-u i Linuxu)."""
+    text = (value or "").strip().strip('"').strip("'").strip()
+    return os.path.expanduser(text) if text else ""
+
+
+def path_example(folder: str) -> str:
+    """Primjer putanje za sustav na kojem aplikacija radi (placeholder u Postavkama)."""
+    if IS_WINDOWS:
+        return "C:\\Users\\ime\\" + folder.replace("/", "\\")
+    return ("/Users/ime/" if IS_MACOS else "/home/ime/") + folder
+
+
+def lan_address() -> Optional[str]:
+    """IP adresa kojom ovo računalo izlazi u mrežu, ili None. Isto kao
+    lan_address() u start.py: UDP connect ne šalje pakete, samo izabere sučelje."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 9))
+            address = sock.getsockname()[0]
+        ip = ipaddress.ip_address(address)
+    except (OSError, ValueError):
+        return None
+    if ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+        return None
+    return address
 
 
 def load_network_settings() -> dict:
@@ -2505,7 +2514,7 @@ def render_review_page(
 _ONEDRIVE_IMPORTABLE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".tif", ".tiff"}
 
 
-def create_app(db_path: str, default_lang: str) -> Flask:
+def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None) -> Flask:
     app = Flask(__name__)
     app.jinja_env.globals["category_icon"] = category_icon
     app.jinja_env.globals["category_icon_map"] = CATEGORY_ICON_SVG
@@ -2516,14 +2525,20 @@ def create_app(db_path: str, default_lang: str) -> Flask:
     app.jinja_env.globals["category_descriptions"] = CATEGORY_DESCRIPTIONS
     app.jinja_env.globals["currency_for"] = _currency_for_date
     app.jinja_env.globals["total_tolerance"] = TOTAL_TOLERANCE
-    # Uputa za polja s putanjom na Postavkama, prema sustavu na kojem aplikacija radi.
-    app.jinja_env.globals["path_help"] = Markup(
-        "Windows putanja (<code>C:\\Users\\...</code>); putanja iz WSL-a "
-        "(<code>/mnt/c/...</code>) pretvara se u <code>C:\\...</code>."
-        if IS_WINDOWS
-        else "Linux putanja (<code>/mnt/c/...</code>) ili Windows putanja "
-        "(<code>C:\\Users\\...</code>, pretvara se u <code>/mnt/c/...</code>)."
-    )
+    # Uputa i primjeri za polja s putanjom na Postavkama, prema sustavu na kojem
+    # aplikacija radi (Windows, macOS ili Linux).
+    app.jinja_env.globals["path_example"] = path_example
+    if IS_WINDOWS:
+        path_help = "Putanja do foldera na ovom računalu, npr. <code>{}</code>.".format(
+            escape(path_example("Documents/Racuni")))
+    else:
+        path_help = ("Putanja do foldera na ovom računalu, npr. <code>{}</code> ili "
+                     "<code>~/Documents/Racuni</code> (<code>~</code> je tvoj korisnički folder).").format(
+            escape(path_example("Documents/Racuni")))
+    app.jinja_env.globals["path_help"] = Markup(path_help)
+    # Adresa na kojoj server sluša (main(); None = nepoznato, npr. testovi):
+    # 127.0.0.1 znači da drugi uređaji ne mogu pristupiti.
+    app.config["BIND_HOST"] = bind_host
 
     # Prvo pokretanje: dok kategorije nisu postavljene, svaka stranica vodi u
     # čarobnjak. Zastavica se drži u app.config da se baza ne pita na svaki zahtjev.
@@ -2993,8 +3008,18 @@ def create_app(db_path: str, default_lang: str) -> Flask:
                 "time": datetime.fromtimestamp(stat.st_mtime).strftime("%d.%m.%Y %H:%M"),
                 "kb": max(1, round(stat.st_size / 1024)),
             }
+        bind_host = app.config.get("BIND_HOST")
+        local_only = bind_host in ("127.0.0.1", "localhost", "::1")
+        address = None if local_only else lan_address()
+        server_port = request.environ.get("SERVER_PORT") or "5000"
+        access = {
+            "local_only": local_only,
+            "url": f"http://{address}:{server_port}/" if address else None,
+            "port": server_port,
+        }
         return render_template_string(
             SETTINGS_TEMPLATE,
+            access=access,
             export=export,
             export_file=export_file,
             export_dir_ok=bool(export_dir) and os.path.isdir(export_dir),
@@ -6317,6 +6342,7 @@ SETTINGS_TEMPLATE = (
     + BASE_STYLE
     + """
       .settings-card.is-active { border-left: 4px solid var(--stamp); }
+      .access-url { margin: 0.4rem 0; font-family: var(--font-display); font-size: 1.15rem; font-weight: 700; overflow-wrap: anywhere; }
       .page .alert, .settings-card .small-text { overflow-wrap: anywhere; }
       button.button:disabled { opacity: 0.45; cursor: not-allowed; }
       .settings-card .active-pill { color: var(--stamp); border-color: var(--stamp); }
@@ -6365,6 +6391,28 @@ SETTINGS_TEMPLATE = (
       {% if error_message %}<div class="alert alert-error">{{ error_message }}</div>{% endif %}
       {% if notice_message %}<div class="alert alert-success">{{ notice_message }}</div>{% endif %}
 
+      <h1>Pristup s drugih uređaja</h1>
+      <div class="card settings-card">
+        {% if access.local_only %}
+          <p class="small-text" style="margin:0;">
+            Aplikacija je dostupna samo na ovom računalu (server sluša na <code>127.0.0.1</code>).
+            Za pristup s mobitela ili drugog računala pokreni je bez <code>--host 127.0.0.1</code>
+            (i bez <code>BMS_HOST=127.0.0.1</code> u <code>.env</code>).
+          </p>
+        {% elif access.url %}
+          <p class="small-text" style="margin-top:0;">Na mobitelu, tabletu ili drugom računalu u istoj mreži otvori:</p>
+          <p class="access-url"><a href="{{ access.url }}">{{ access.url }}</a></p>
+          <p class="small-text" style="margin-bottom:0;">
+            Ako se adresa ne otvori, vatrozid ovog računala vjerojatno blokira port {{ access.port }}:
+            dopusti Pythonu dolazne veze na privatnoj mreži (upute su u INSTALL.md, "Pristup s mobitela").
+          </p>
+        {% else %}
+          <p class="small-text" style="margin:0;">
+            Ovo računalo trenutno nije spojeno na mrežu, pa je aplikacija dostupna samo ovdje.
+          </p>
+        {% endif %}
+      </div>
+
       <h1>Kategorije troškova</h1>
       <div class="card settings-card">
         <div class="card-header">
@@ -6399,7 +6447,7 @@ SETTINGS_TEMPLATE = (
         <form method="post" action="{{ url_for('settings_save_export') }}">
           <label>Putanja do foldera
             <input type="text" name="export_dir" value="{{ export.dir }}"
-                   placeholder="C:\\Users\\ime\\OneDrive\\Izvjestaji" autocomplete="off" spellcheck="false" />
+                   placeholder="{{ path_example('Documents/Izvjestaji') }}" autocomplete="off" spellcheck="false" />
           </label>
           <label style="flex: 0 1 16rem;">Naziv izvještaja
             <input type="text" name="export_filename" value="{{ export.filename }}"
@@ -6448,7 +6496,7 @@ SETTINGS_TEMPLATE = (
         <form method="post" action="{{ url_for('settings_save_local') }}">
           <label>Putanja do foldera
             <input type="text" name="local_path" value="{{ network.local_path }}"
-                   placeholder="C:\\Users\\ime\\OneDrive\\Racuni" autocomplete="off" />
+                   placeholder="{{ path_example('Documents/Racuni') }}" autocomplete="off" />
           </label>
           <button class="button button-primary" type="submit">Spremi i koristi folder</button>
         </form>
@@ -8216,7 +8264,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.serve:
         log_progress(f"Pokrećem web poslužitelj na http://{args.host}:{args.port}")
-        app = create_app(args.db_path, args.lang)
+        app = create_app(args.db_path, args.lang, bind_host=args.host)
         app.run(host=args.host, port=args.port, debug=False, threaded=True)
         return 0
 

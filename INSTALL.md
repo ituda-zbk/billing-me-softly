@@ -12,8 +12,10 @@ Isti postupak na Windowsu, Linuxu i macOS-u; jedino se razlikuje datoteka na koj
 
 - Windows: dvoklik na `start.bat`
 - macOS: dvoklik na `start.command`
-- Linux: `./start.sh`
+- Linux: `./start.sh` (prvo pokretanje doda *Billing me softly* u izbornik aplikacija, `~/.local/share/applications`, pa dalje dovoljan klik u izborniku)
 - bilo gdje: `python start.py` (na Linuxu/macOS `python3`)
+
+Ako je aplikacija preuzeta kao ZIP (a ne `git clone`), sustav moze blokirati prvi dvoklik jer su datoteke s interneta: na Windowsu SmartScreen → **Vise informacija → Ipak pokreni**; na macOS-u jednom pokusaj otvoriti `start.command`, zatim **System Settings → Privacy & Security → Open Anyway**.
 
 Aplikacija se pokrece iz vlastitog foldera `~/billing_me_softly_runtime` (na Windowsu `C:\Users\<ime>\billing_me_softly_runtime`; promjena: `BMS_RUNTIME_DIR`), a ne iz foldera u koji je preuzeta: svako pokretanje u taj folder kopira datoteke aplikacije koje su se promijenile (npr. nakon `git pull`). U njega se kopiraju i pokretaci, pa se aplikacija moze pokretati i odande; tada promjene uzima iz zapamcenog izvornog foldera (`source.txt`). Podaci ostaju u `~/BillingMeSoftly`.
 
@@ -27,7 +29,17 @@ Prvo pokretanje pripremi okruzenje: privatno Python okruzenje u `~/billing_me_so
 | `python start.py --port 5001` | Drugi port; trajno: `BMS_PORT=5001` u okruzenju ili `.env` |
 | `python start.py --host 127.0.0.1` | Samo ovo racunalo (bez pristupa s mobitela); trajno: `BMS_HOST` |
 
+Ako port 5000 koristi drugi program (na macOS-u ga drzi AirPlay Receiver), pokretac uzme prvi slobodni port (5001, 5002, ...) i zapamti ga kao `BMS_PORT` u `~/BillingMeSoftly/.env`, pa adresa ostaje ista. Izricito zadan port (`--port` ili prava env varijabla `BMS_PORT`) se ne mijenja.
+
 Log servera: `~/BillingMeSoftly/logs/server.log` (iznad 5 MB se premjesti u `server.log.1`). Nakon `git pull` zaustavi server (`--stop`) i pokreni ponovno; ovisnosti se ponovno instaliraju samo ako se `requirements.txt` promijenio.
+
+### Pristup s mobitela
+
+Adresu za mobitel, tablet ili drugo racunalo u istoj mrezi ispise pokretac, a pise i u aplikaciji pod **Postavke → Pristup s drugih uredaja**. Ako se na mobitelu ne otvori, vatrozid racunala blokira port:
+
+- **Windows:** kad Windows pita smije li Python komunicirati na mrezama, dopusti **privatne mreze**, a Wi-Fi mreza mora biti postavljena kao *privatna* (Postavke → Mreza i internet → Wi-Fi → mreza → Vrsta mreznog profila). Ako je pitanje odbijeno: *Sigurnost sustava Windows → Vatrozid i zastita mreze → Dopusti aplikaciju kroz vatrozid* → `python.exe` iz `billing_me_softly_runtime\.venv`.
+- **macOS:** ako je vatrozid ukljucen, dopusti Pythonu dolazne veze kad pita (System Settings → Network → Firewall → Options).
+- **Linux:** `ufw`: `sudo ufw allow 5000/tcp`; `firewalld`: `sudo firewall-cmd --add-port=5000/tcp --permanent && sudo firewall-cmd --reload` (s vlastitim portom ako nije 5000).
 
 ## Postavljanje okruzenja bez pokretaca (jednom, po racunalu)
 
