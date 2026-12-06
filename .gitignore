@@ -17,6 +17,21 @@ nohup.out
 # Local backups and private notes (never commit: real receipts, local paths)
 backups/
 HANDOFF.md
+
+# Development notes for Claude Code: local only, never in the public repo
+CLAUDE.md
+.claude/
+
+# Private app data, should it ever end up in the repo folder (normally it
+# lives in ~/BillingMeSoftly): API key, database, OneDrive token, settings, logs
+.env
+*.db
+*.db-journal
+onedrive_token.json
+network_import.json
+mobile_export.json
+server.pid
+logs/
 *.bak
 *~
 *:Zone.Identifier
