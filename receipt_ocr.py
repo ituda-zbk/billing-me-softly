@@ -2075,7 +2075,7 @@ def _remove_unprocessed_uploads(
     """Slika ostaje u uploads/ samo ako je OCR uspio.
 
     Neuspjela slika (kvota, timeout, nečitljiva) se briše iz uploads/; izvornik
-    (mrežno mjesto / OneDrive) ostaje netaknut pa se može ponovno uvesti, a
+    (zajedničko mjesto / OneDrive) ostaje netaknut pa se može ponovno uvesti, a
     učitavanje s mobitela/PC-a treba ponoviti. Pazi na HEIC/TIFF -> .jpg
     konverziju u ensure_gemini_compatible_image(): briše se i ta varijanta."""
     kept = {os.path.abspath(entry.get("image_path") or "") for entry in processed_entries}
@@ -2123,9 +2123,9 @@ def _start_batch_or_redirect(
     return redirect(url_for("upload_batch_status", batch_id=batch_id))
 
 
-# --- Mrežno mjesto za uvoz ("Učitaj slike računa iz mrežnog mjesta"): postavke + OneDrive (Microsoft Graph) ---
+# --- Zajedničko mjesto za uvoz ("Učitaj slike računa iz zajedničkog mjesta"): postavke + OneDrive (Microsoft Graph) ---
 # Postavke se uređuju na /settings i vrijede za gumb "Učitaj slike računa iz
-# mrežnog mjesta" (/import_onedrive).
+# zajedničkog mjesta" (/import_onedrive).
 #   mode "local":    folder na disku (u WSL-u "C:\..." -> /mnt/c/..., na Windowsu obrnuto)
 #   mode "onedrive": mapa u OneDrive oblaku preko Microsoft Graph API-ja
 # Bez spremljenih postavki vrijedi ONEDRIVE_IMPORT_DIR iz .env (kao prije).
@@ -2486,7 +2486,7 @@ def batch_failure_message(batch_errors: List[str], image_count: int, stored_verb
         where = (
             "Slike nisu spremljene; ponovno ih učitaj"
             if stored_verb == "spremljeno"
-            else "Slike su ostale na mrežnom mjestu; ponovi uvoz"
+            else "Slike su ostale na zajedničkom mjestu; ponovi uvoz"
         )
         return (
             f"Iscrpljena dnevna Gemini kvota — {image_count} slika nije obrađeno. "
@@ -2859,8 +2859,18 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
             if selected_year else None
         )
 
+        # Oblačić na gumbu za uvoz: odakle će se uvoziti (putanja ili OneDrive mapa).
+        network = load_network_settings()
+        if network["mode"] == "onedrive":
+            folder = network["onedrive"].get("folder_path")
+            import_source_hint = f"OneDrive: {folder}" if folder else "OneDrive mapa nije odabrana (Postavke)"
+        else:
+            local = to_local_path(network["local_path"] or ONEDRIVE_IMPORT_DIR or "")
+            import_source_hint = local or "Zajedničko mjesto nije postavljeno (Postavke)"
+
         return render_template_string(
             INDEX_TEMPLATE,
+            import_source_hint=import_source_hint,
             year_chart=build_year_chart(monthly_totals, category_summary),
             dashboard=dashboard,
             money=format_money,
@@ -2995,7 +3005,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
         )
 
     def _import_from_onedrive_cloud(network: dict):
-        """"Iz mrežnog mjesta" u OneDrive načinu: preuzmi slike iz odabrane mape u
+        """"Iz zajedničkog mjesta" u OneDrive načinu: preuzmi slike iz odabrane mape u
         oblaku u uploads/ i pokreni isti batch/review tok kao lokalni uvoz.
         source_path svake slike je "onedrive://<id>", pa spremanje ili odbacivanje
         računa briše izvornik u oblaku (_delete_onedrive_source)."""
@@ -3040,7 +3050,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
     @app.route("/import_onedrive", methods=["POST"])
     def import_onedrive() -> str:
         """
-        "Iz mrežnog mjesta": uvezi slike računa s mjesta podešenog u Postavkama
+        "Iz zajedničkog mjesta": uvezi slike računa s mjesta podešenog u Postavkama
         (lokalni folder ili OneDrive oblak) i pripremi ih za review, kao da su
         upload-ane kroz formu.
         """
@@ -3054,7 +3064,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
             return redirect(
                 url_for(
                     "index",
-                    error="Mrežno mjesto nije postavljeno. Postavi ga u Postavkama.",
+                    error="Zajedničko mjesto za uvoz nije postavljeno. Postavi ga u Postavkama.",
                 )
             )
 
@@ -3063,7 +3073,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
             return redirect(
                 url_for(
                     "index",
-                    error=f"Mrežno mjesto nije dostupno ili nije folder: {abs_source}",
+                    error=f"Zajedničko mjesto nije dostupno ili nije folder: {abs_source}",
                 )
             )
 
@@ -3081,7 +3091,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
             return redirect(
                 url_for(
                     "index",
-                    error=f"Na mrežnom mjestu nema slika računa: {abs_source}",
+                    error=f"Na zajedničkom mjestu nema slika računa: {abs_source}",
                 )
             )
 
@@ -3113,7 +3123,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
             upload_jobs, duplicate_notices, upload_lang, "kopirano"
         )
 
-    # --- Postavke mrežnog mjesta (/settings) ---
+    # --- Postavke zajedničkog mjesta (/settings) ---
     def _settings_redirect(notice: str = "", error: str = "", **extra):
         args = {key: value for key, value in (("notice", notice), ("error", error)) if value}
         args.update(extra)
@@ -3204,7 +3214,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
         network["local_path"] = path
         network["mode"] = "local"
         save_network_settings(network)
-        return _settings_redirect(notice=f"Mrežno mjesto: folder {path}")
+        return _settings_redirect(notice=f"Zajedničko mjesto za uvoz: folder {path}")
 
     @app.route("/settings/onedrive/client", methods=["POST"])
     def settings_save_onedrive_client():
@@ -3266,7 +3276,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
         network["onedrive"].update(folder_id=view["id"], folder_path=view["path"])
         network["mode"] = "onedrive"
         save_network_settings(network)
-        return _settings_redirect(notice=f"Mrežno mjesto: OneDrive mapa {view['path']}")
+        return _settings_redirect(notice=f"Zajedničko mjesto za uvoz: OneDrive mapa {view['path']}")
 
     @app.route("/settings/onedrive/disconnect", methods=["POST"])
     def settings_onedrive_disconnect():
@@ -5445,9 +5455,9 @@ INDEX_TEMPLATE = (
         <pre style="max-height:200px; overflow:auto;">{% for line in progress %}{{ line }}&#10;{% endfor %}</pre>
       </div>
     {% endif %}
-    {# Načini učitavanja. Mobitel: kamera, galerija, mrežno mjesto + ručni unos.
-       PC: slika računa, ručni unos, mrežno mjesto. Odabir datoteka odmah šalje formu
-       (js-autosubmit); mrežno mjesto koristi ONEDRIVE_IMPORT_DIR iz konfiguracije. #}
+    {# Načini učitavanja. Mobitel: kamera, galerija, zajedničko mjesto + ručni unos.
+       PC: slike računa, ručni unos, zajedničko mjesto. Odabir datoteka odmah šalje formu
+       (js-autosubmit); zajedničko mjesto je ono iz Postavki (import_source_hint = putanja). #}
     {% set image_accept = "image/*,.heic,.heif,.tif,.tiff" %}
         <div class="only-mobile mobile-capture">
       <div class="capture-grid">
@@ -5466,9 +5476,9 @@ INDEX_TEMPLATE = (
           </label>
         </form>
         <form action="{{ url_for('import_onedrive') }}" method="post" class="js-show-overlay capture-wide">
-          <button class="capture-button capture-secondary" type="submit">
+          <button class="capture-button capture-secondary" type="submit" title="{{ import_source_hint }}">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
-            Učitaj slike računa iz mrežnog mjesta
+            Učitaj slike računa iz zajedničkog mjesta
           </button>
         </form>
       </div>
@@ -5481,7 +5491,7 @@ INDEX_TEMPLATE = (
       <form action="{{ url_for('upload_receipt') }}" method="post" enctype="multipart/form-data" class="js-autosubmit">
         <label class="button button-primary">
           <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
-          Učitaj sliku računa
+          Učitaj slike računa
           <input class="visually-hidden" type="file" name="image" accept="{{ image_accept }}" multiple />
         </label>
       </form>
@@ -5490,7 +5500,7 @@ INDEX_TEMPLATE = (
         <button class="button button-secondary" type="submit"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.38 3.62a1 1 0 0 1 3 3L7.37 18.64a2 2 0 0 1-.86.5l-2.87.84a.5.5 0 0 1-.62-.62l.84-2.87a2 2 0 0 1 .5-.86z"/></svg>Ručni unos računa</button>
       </form>
       <form action="{{ url_for('import_onedrive') }}" method="post" class="js-show-overlay">
-        <button class="button button-secondary" type="submit"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>Učitaj slike računa iz mrežnog mjesta</button>
+        <button class="button button-secondary" type="submit" title="{{ import_source_hint }}"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>Učitaj slike računa iz zajedničkog mjesta</button>
       </form>
     </div>
     <div class="upload-overlay" id="upload-overlay" role="status" aria-live="polite">
@@ -6766,7 +6776,7 @@ CATEGORY_ITEMS_TEMPLATE = (
 )
 
 
-# Postavke mrežnog mjesta za uvoz ("Iz mrežnog mjesta"): folder na disku ili
+# Postavke zajedničkog mjesta za uvoz ("Iz zajedničkog mjesta"): folder na disku ili
 # OneDrive oblak (Microsoft Graph, device code prijava). Vidi /settings rute.
 SETTINGS_TEMPLATE = (
     """
@@ -6909,9 +6919,9 @@ SETTINGS_TEMPLATE = (
         {% endif %}
       </div>
 
-      <h1 style="margin-top: 2rem;">Mjesto za uvoz</h1>
+      <h1 style="margin-top: 2rem;">Zajedničko mjesto za uvoz</h1>
       <p class="small-text">
-        Odakle gumb <strong>Učitaj slike računa iz mrežnog mjesta</strong> uzima slike.
+        Odakle gumb <strong>Učitaj slike računa iz zajedničkog mjesta</strong> uzima slike.
         Uvezena slika se nakon spremanja ili odbacivanja računa briše s izvora.
       </p>
 
