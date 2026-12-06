@@ -6,7 +6,28 @@
 - Python 3.10+
 - Google Gemini API kljuc ([generativelanguage.googleapis.com](https://ai.google.dev/))
 
-## Postavljanje okruzenja (jednom, po racunalu)
+## Pokretac (preporuceno)
+
+Isti postupak na Windowsu, Linuxu i macOS-u; jedino se razlikuje datoteka na koju se klikne:
+
+- Windows: dvoklik na `start.bat`
+- macOS: dvoklik na `start.command`
+- Linux: `./start.sh`
+- bilo gdje: `python start.py` (na Linuxu/macOS `python3`)
+
+Prvo pokretanje pripremi okruzenje: privatno Python okruzenje u `.venv/` pokraj aplikacije (sistemski Python ostaje netaknut; na Debianu/Ubuntuu treba paket `python3-venv`), ovisnosti iz `requirements.txt`, data direktorij i `GEMINI_API_KEY` (pita jednom, sprema u `~/BillingMeSoftly/.env`). Svako pokretanje zatim pokrene server u pozadini (prozor se moze zatvoriti) i otvori `http://localhost:5000` u pregledniku; ako aplikacija vec radi, samo otvori preglednik.
+
+| Naredba | Opis |
+|--------|------|
+| `python start.py --stop` | Zaustavi server pokrenut pokretacem |
+| `python start.py --status` | Radi li server |
+| `python start.py --no-browser` | Pokreni bez otvaranja preglednika |
+| `python start.py --port 5001` | Drugi port; trajno: `BMS_PORT=5001` u okruzenju ili `.env` |
+| `python start.py --host 127.0.0.1` | Samo ovo racunalo (bez pristupa s mobitela); trajno: `BMS_HOST` |
+
+Log servera: `~/BillingMeSoftly/logs/server.log` (iznad 5 MB se premjesti u `server.log.1`). Nakon `git pull` zaustavi server (`--stop`) i pokreni ponovno; ovisnosti se ponovno instaliraju samo ako se `requirements.txt` promijenio.
+
+## Postavljanje okruzenja bez pokretaca (jednom, po racunalu)
 
 ```bash
 python bootstrap.py

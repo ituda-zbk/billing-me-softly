@@ -36,13 +36,26 @@ You need Python 3.10+ and a Gemini API key (get one at [ai.google.dev](https://a
 
 ```bash
 git clone https://github.com/ituda-zbk/billing-me-softly.git
-cd billing-me-softly
-
-python bootstrap.py                 # creates ~/BillingMeSoftly, installs dependencies, asks for your API key
-python receipt_ocr.py --serve       # then open http://localhost:5000
 ```
 
-On Windows use `python` (or `py`), on Linux/macOS `python3` if `python` isn't available. `bootstrap.py` is identical on every OS: it detects the platform, creates the data folder in your home directory, runs `pip install -r requirements.txt` and stores your key in `~/BillingMeSoftly/.env`.
+Then start the app the same way every time:
+
+| | |
+|---|---|
+| **Windows** | double-click `start.bat` |
+| **macOS** | double-click `start.command` |
+| **Linux** | run `./start.sh` |
+| any OS | `python start.py` (`python3` on Linux/macOS) |
+
+The first start sets everything up: a private Python environment in `.venv/` next to the app (your system Python is left alone), the dependencies from `requirements.txt`, the data folder `~/BillingMeSoftly`, and your API key, which it asks for once and stores in `~/BillingMeSoftly/.env`. Every start then runs the server in the background and opens http://localhost:5000 in your browser; if the app is already running, it just opens the browser.
+
+```bash
+python start.py --stop        # stop the background server
+python start.py --status      # is it running?
+python start.py --port 5001   # another port (or BMS_PORT / BMS_HOST in the environment or .env)
+```
+
+The server log is in `~/BillingMeSoftly/logs/server.log`. After `git pull`, the next start reinstalls dependencies only if `requirements.txt` changed (stop the server first so the new code is loaded).
 
 Prefer to do it by hand?
 
