@@ -7125,9 +7125,9 @@ BATCH_STATUS_TEMPLATE = (
 
 
 def _parse_date(value: Optional[str]) -> Optional[datetime]:
-    """Datum iz oblika YYYY-MM-DD, DD.MM.YYYY ili DD.MM.YY; None ako nije prepoznat."""
+    """Datum iz oblika DD.MM.YYYY, YYYY-MM-DD ili DD.MM.YY; None ako nije prepoznat."""
     text = str(value or "").strip()
-    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d.%m.%y"):
+    for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%d.%m.%y"):
         try:
             return datetime.strptime(text, fmt)
         except ValueError:
@@ -7207,7 +7207,7 @@ def _resolve_receipt_date(candidates, model_date: Optional[str]) -> Optional[str
 def _format_date_for_display(value: Optional[str]) -> str:
     """
     Formatira datum za prikaz kao 'dd.mm.yyyy', bez obzira je li spremljen kao
-    'YYYY-MM-DD' ili 'DD.MM.YYYY' ili 'DD.MM.YY'.
+    'DD.MM.YYYY', 'YYYY-MM-DD' ili 'DD.MM.YY'.
     Ako ne uspije parsirati, vrati originalni tekst.
     """
     if not value:
@@ -7995,7 +7995,10 @@ def apply_form_updates(base_payload: dict, form_data) -> dict:
     payload["items"] = updated_items
     payload["items_sum"] = items_sum
     payload["total"] = total_value
-    payload["date"] = date_value
+    # Nečitljiv datum ostaje kakav je upisan, da validacija javi pogrešan format
+    # (a ne "obavezno polje") i da ga obrazac prikaže za ispravak. Takav se
+    # račun ne sprema: _validate_receipt_payload ga odbija.
+    payload["date"] = date_value or raw_date_value
     payload["time"] = time_value
     payload["warranty"] = warranty_value
     return payload
