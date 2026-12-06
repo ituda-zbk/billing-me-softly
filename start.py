@@ -27,6 +27,11 @@ Korištenje:
   python start.py --no-browser  pokreni bez otvaranja preglednika
   python start.py --port 5001   drugi port (ili BMS_PORT u okruženju / .env)
 
+Ako je zadani port 5000 zauzet (na macOS-u ga drži AirPlay Receiver), pokretač
+uzme prvi slobodni (5001, 5002, ...) i zapamti ga kao BMS_PORT u .env, da
+adresa za mobitel ostane ista. Na Linuxu s grafičkim sučeljem doda aplikaciju
+u izbornik aplikacija (~/.local/share/applications).
+
 Na Windowsu dvoklik na start.bat, na macOS-u start.command, na Linuxu ./start.sh.
 """
 
@@ -107,6 +112,29 @@ def read_dotenv(path: Path) -> dict:
         key, value = line.split("=", 1)
         values[key.strip()] = value.strip().strip('"').strip("'")
     return values
+
+
+def save_dotenv_value(key: str, value: str) -> Path:
+    """Upiši ili zamijeni KEY=VALUE u <data>/.env (ostali redovi ostaju)."""
+    path = data_dir() / ".env"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    out, replaced = [], False
+    for line in lines:
+        if "=" in line and line.split("=", 1)[0].strip() == key:
+            out.append(f"{key}={value}")
+            replaced = True
+        else:
+            out.append(line)
+    if not replaced:
+        out.append(f"{key}={value}")
+    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+    if not IS_WINDOWS:
+        path.chmod(0o600)
+    return path
 
 
 def setting(name: str, default: str) -> str:
@@ -330,6 +358,24 @@ def tail(path: Path, lines: int = 20) -> str:
         return ""
 
 
+def port_bindable(host: str, port: int) -> bool:
+    """Može li server zauzeti port (probe ne vidi programe koji ne govore HTTP)."""
+    address = "0.0.0.0" if host in ("", "::") else host
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind((address, port))
+        except OSError:
+            return False
+    return True
+
+
+def find_free_port(host: str, start: int, attempts: int = 20):
+    for candidate in range(start + 1, start + 1 + attempts):
+        if probe(candidate) == "free" and port_bindable(host, candidate):
+            return candidate
+    return None
+
+
 def wait_until_ready(pid: int, port: int) -> None:
     deadline = time.monotonic() + READY_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
@@ -406,6 +452,46 @@ def app_url(host: str, port: int) -> str:
     return f"http://{host}:{port}/"
 
 
+def ensure_linux_menu_entry(port: int) -> None:
+    """Linux s grafičkim sučeljem: stavka "Billing me softly" u izborniku
+    aplikacija (dvoklik na start.sh većina upravitelja datoteka samo otvori u
+    uređivaču). Pokreće start.command iz runtime foldera u terminalu, koji kod
+    greške čeka Enter. Ikona se preuzme s pokrenutog servera."""
+    if not sys.platform.startswith("linux"):
+        return
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return
+    apps_dir = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "applications"
+    entry = apps_dir / "billing-me-softly.desktop"
+    icon = APP_DIR / "icon.png"
+    if not icon.exists():
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/icon-192.png", timeout=5) as response:
+                icon.write_bytes(response.read())
+        except (urllib.error.URLError, OSError):
+            pass
+    content = "\n".join([
+        "[Desktop Entry]",
+        "Type=Application",
+        f"Name={APP_NAME}",
+        "Comment=Računi i kućni troškovi",
+        f'Exec="{APP_DIR / "start.command"}"',
+        f"Icon={icon}" if icon.exists() else "Icon=accessories-calculator",
+        "Terminal=true",
+        "Categories=Office;Finance;",
+        "",
+    ])
+    try:
+        if entry.exists() and entry.read_text(encoding="utf-8") == content:
+            return
+        apps_dir.mkdir(parents=True, exist_ok=True)
+        entry.write_text(content, encoding="utf-8")
+        entry.chmod(0o755)
+    except OSError:
+        return
+    say(f"Dodano u izbornik aplikacija: {APP_NAME} ({entry})")
+
+
 def open_browser(url: str) -> None:
     if not webbrowser.open(url):
         say(f"Otvori u pregledniku: {url}")
@@ -414,6 +500,11 @@ def open_browser(url: str) -> None:
 # --- Glavni tok --------------------------------------------------------------
 
 def main(argv=None) -> int:
+    # Hrvatska slova (č, ć) nisu u Windows-1252: bez ovoga print() u preusmjerenom
+    # izlazu (datoteka, cijev, zakazani zadatak) na zapadnom Windowsu ruši pokretač.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="Pokreni Billing me softly i otvori ga u pregledniku.")
     parser.add_argument("--stop", action="store_true", help="zaustavi server pokrenut ovim pokretačem")
     parser.add_argument("--status", action="store_true", help="ispiši radi li server")
@@ -427,18 +518,30 @@ def main(argv=None) -> int:
 
     port = args.port or int(setting("BMS_PORT", str(DEFAULT_PORT)))
     host = args.host or setting("BMS_HOST", DEFAULT_HOST)
+
+    state = probe(port)
+    if state == "free" and not args.status and not port_bindable(host, port):
+        state = "other"  # port drži program koji ne odgovara na HTTP
+    # Zauzet port: sam biraj drugi, osim kad ga je korisnik izričito zadao
+    # (--port ili prava env varijabla BMS_PORT; .env piše i sam pokretač).
+    if state == "other" and not args.status and not args.port and not os.environ.get("BMS_PORT"):
+        new_port = find_free_port(host, port)
+        if new_port:
+            env_path = save_dotenv_value("BMS_PORT", str(new_port))
+            say(f"Port {port} koristi drugi program; aplikacija će koristiti port {new_port} (zapamćeno u {env_path}).")
+            port, state = new_port, "free"
+
     url = app_url(host, port)
     local_url = f"http://localhost:{port}/"
     also_local = "" if url == local_url else f"; na ovom računalu i {local_url}"
 
-    state = probe(port)
     if args.status:
         say({"ours": f"Radi: {url}{also_local}", "other": f"Port {port} koristi drugi program.", "free": "Ne radi."}[state])
         return 0 if state == "ours" else 1
 
     try:
         if state == "other":
-            raise LauncherError(f"Port {port} već koristi drugi program. Pokreni s --port 5001 (ili postavi BMS_PORT).")
+            raise LauncherError(f"Port {port} već koristi drugi program. Pokreni s drugim portom, npr. --port {port + 1}.")
         first_install = not _is_app_folder(APP_DIR)
         copied = sync_runtime()
         if first_install:
@@ -456,6 +559,7 @@ def main(argv=None) -> int:
             wait_until_ready(pid, port)
             say(f"Aplikacija radi: {url}{also_local}")
             say(f"Log: {log_file()}; zaustavljanje: start --stop")
+        ensure_linux_menu_entry(port)
     except LauncherError as exc:
         say(f"GREŠKA: {exc}")
         return 1
