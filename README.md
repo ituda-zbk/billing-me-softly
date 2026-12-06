@@ -129,7 +129,7 @@ Each category has a description, shown as a tooltip in the UI and sent to Gemini
 
 ## Contributing
 
-Issues and pull requests are welcome. There is no test suite yet, so please describe how you verified a change. See [CLAUDE.md](CLAUDE.md) for a detailed tour of the code.
+Issues and pull requests are welcome. There is no test suite yet, so please describe how you verified a change.
 
 ## License
 
