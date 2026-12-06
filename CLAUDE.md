@@ -77,7 +77,7 @@ Categories are **data**, set by the user: table `categories` (`name` PK, `positi
 
 ## Routes
 
-`/` dashboard (filters incl. `item_search`, year chart, category × month table), `/category_items`, `/upload`, `/import_onedrive`, `/batch/<id>` (+ `status.json`, `review`), `/receipt/save_new`, `/receipt/discard_new`, `/receipt/<id>` (view/edit), `/receipt/<id>/delete`, `/receipt/<id>/attach_image`, `/receipt/<id>/image`, `/preview_image`, `/rotate_image_action`, `/setup/categories` (wizard), `/settings` (+ `local`, `onedrive/*`), `/export_mobile`, PWA (`/manifest.webmanifest`, `/sw.js`, `/icon-<size>.png`, `/favicon.*`).
+`/` dashboard (filters incl. `item_search`, year chart, category × month table), `/category_items`, `/upload`, `/import_onedrive`, `/batch/<id>` (+ `status.json`, `review`), `/receipt/save_new`, `/receipt/discard_new`, `/receipt/<id>` (view/edit), `/receipt/<id>/delete`, `/receipt/<id>/attach_image`, `/receipt/<id>/image`, `/preview_image`, `/rotate_image_action`, `/setup/categories` (wizard), `/settings` (+ `export`, `local`, `onedrive/*`), `/export_mobile`, PWA (`/manifest.webmanifest`, `/sw.js`, `/icon-<size>.png`, `/favicon.*`).
 
 ## Frontend
 

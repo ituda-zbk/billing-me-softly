@@ -73,7 +73,7 @@ Process a single image from the command line and store it in the database:
 python receipt_ocr.py /path/to/receipt.jpg
 ```
 
-> **Security note:** the web UI has no login. By default the server listens on `0.0.0.0` so other devices on your network can use it. On a single machine, or on any untrusted network, run it with `--host 127.0.0.1`. Do not expose it to the internet.
+> **Security note:** the web UI has no login. By default the server listens on `0.0.0.0` so other devices on your network can use it. On a single machine, or on any untrusted network, run it with `--host 127.0.0.1` (with the launcher: `python start.py --host 127.0.0.1`, or permanently `BMS_HOST=127.0.0.1` in `~/BillingMeSoftly/.env`). Do not expose it to the internet.
 
 ## Configuration
 
@@ -88,7 +88,11 @@ Settings come from environment variables or from `~/BillingMeSoftly/.env` (real 
 | `MOBILE_EXPORT_DIR` | *(empty)* | Existing folder for `Racuni.html`, a self-contained HTML report of all receipts, readable on any device. Refreshed after each upload or folder import is reviewed and by the **Izvoz** button (empty = off). Used until a folder and report name are saved on the **Postavke** page |
 | `GEMINI_IMAGES_PER_REQUEST` | `5` | Images sent per Gemini request |
 | `GEMINI_REQUESTS_PER_MINUTE` | `2` | Client-side rate limit |
+| `GEMINI_MAX_PARALLEL` | `1` | Parallel Gemini requests (1 = one after another) |
 | `MAX_UPLOAD_FILES` | `100` | Maximum files per upload |
+| `BMS_PORT` | `5000` | Port the launcher (`start.py`) starts the server on |
+| `BMS_HOST` | `0.0.0.0` | Address the launcher's server listens on; `127.0.0.1` = this computer only |
+| `BMS_RUNTIME_DIR` | `~/billing_me_softly_runtime` | Folder the launcher copies the app to and runs it from (real environment variable only, not `.env`) |
 
 More detail, including background running on Windows and Linux and moving data between machines, is in [INSTALL.md](INSTALL.md).
 
@@ -99,7 +103,7 @@ photo -> EXIF fix and resize -> Gemini Vision (up to 5 images per request)
       -> JSON parse and auto-repair -> review form -> SQLite (receipts + receipt_items)
 ```
 
-The whole app is one Flask file, [receipt_ocr.py](receipt_ocr.py), plus [config.py](config.py). HTML, CSS and JS are inline templates, so there is nothing to build. Receipt images stay as files in `uploads/`; all parsed data lives in the database.
+The whole app is one Flask file, [receipt_ocr.py](receipt_ocr.py), plus [config.py](config.py); [start.py](start.py) is the launcher that installs and starts it. HTML, CSS and JS are inline templates, so there is nothing to build. Receipt images stay as files in `uploads/`; all parsed data lives in the database.
 
 ## Privacy
 

@@ -71,6 +71,9 @@ Moze se postaviti kao prava environment varijabla (nacin se razlikuje po OS-u: `
 | `ONEDRIVE_IMPORT_DIR` | *(prazno)* | Putanja do OneDrive foldera za grupni uvoz racuna (npr. `C:\Users\<ime>\OneDrive\...` na Windowsu, ili put do lokalno sinkroniziranog foldera na Linuxu/macOS) |
 | `MOBILE_EXPORT_DIR` | *(prazno)* | Postojeći folder za `Racuni.html`, HTML izvještaj svih računa za čitanje na bilo kojem uređaju. Osvježava se kad se pregleda zadnji račun iz učitavanja i na gumb **Izvoz** (prazno = isključeno). Vrijedi dok se folder i naziv izvještaja ne spreme u **Postavke → Mjesto za izvoz izvještaja** |
 | `BILLING_DATA_DIR` | `~/BillingMeSoftly` | Gdje se sprema `receipts.db` i `uploads/`; promijeni samo ako zadana lokacija u home folderu ne odgovara |
+| `BMS_PORT` | `5000` | Port na kojem pokretac (`start.py`) pokrece server |
+| `BMS_HOST` | `0.0.0.0` | Adresa na kojoj server pokretaca slusa; `127.0.0.1` = samo ovo racunalo (bez pristupa s mobitela) |
+| `BMS_RUNTIME_DIR` | `~/billing_me_softly_runtime` | Folder u koji pokretac kopira aplikaciju i iz kojeg je pokrece (samo prava env varijabla, ne `.env`) |
 
 ### Konfiguracijski parametri (`config.py`)
 
@@ -117,6 +120,8 @@ python receipt_ocr.py --help
 | `--port` | Port za web server (zadano: `5000`) |
 
 ### Pokretanje u pozadini
+
+Najjednostavnije je pokretacem (vidi [Pokretac](#pokretac-preporuceno)): server radi u pozadini, a `python start.py --stop` ga zaustavlja. Bez pokretaca:
 
 Linux/macOS (tmux):
 
