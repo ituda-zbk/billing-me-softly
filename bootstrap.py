@@ -63,6 +63,7 @@ def main() -> int:
     launcher = "python" if system_name == "Windows" else "python3"
     print("\nGotovo. Pokreni server s:")
     print(f"  {launcher} receipt_ocr.py --serve --host 0.0.0.0 --port 5000")
+    print(f"ili jednostavnije, s pokretačem (pozadina + preglednik): {launcher} start.py")
     return 0
 
 

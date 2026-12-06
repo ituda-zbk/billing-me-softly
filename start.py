@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""
+Pokretač aplikacije (Windows, Linux, macOS; samo standardna biblioteka).
+
+Prvo pokretanje (priprema okruženja, jednom):
+  - privatno Python okruženje u .venv/ pokraj aplikacije (ne dira sistemski
+    Python; na Linuxu sistemski pip ionako odbija instalaciju, PEP 668)
+  - ovisnosti iz requirements.txt (ponovno samo kad se requirements.txt promijeni)
+  - data direktorij (~/BillingMeSoftly ili BILLING_DATA_DIR) i GEMINI_API_KEY u .env
+
+Svako pokretanje:
+  - ako aplikacija već radi, samo otvori preglednik
+  - inače pokreni server u pozadini (log u <data>/logs/server.log), pričekaj da
+    odgovori i otvori preglednik na http://localhost:<port>
+
+Korištenje:
+  python start.py               pripremi (ako treba), pokreni, otvori preglednik
+  python start.py --stop        zaustavi server pokrenut ovim pokretačem
+  python start.py --status      radi li server
+  python start.py --no-browser  pokreni bez otvaranja preglednika
+  python start.py --port 5001   drugi port (ili BMS_PORT u okruženju / .env)
+
+Na Windowsu dvoklik na start.bat, na macOS-u start.command, na Linuxu ./start.sh.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import webbrowser
+from datetime import datetime
+from pathlib import Path
+
+MIN_PYTHON = (3, 10)
+APP_NAME = "Billing me softly"  # mora odgovarati "name" u /manifest.webmanifest
+DEFAULT_PORT = 5000
+DEFAULT_HOST = "0.0.0.0"  # dostupno i s mobitela u lokalnoj mreži, kao do sada
+READY_TIMEOUT_SECONDS = 60
+LOG_MAX_BYTES = 5 * 1024 * 1024
+
+IS_WINDOWS = os.name == "nt"
+APP_DIR = Path(__file__).resolve().parent
+VENV_DIR = APP_DIR / ".venv"
+REQUIREMENTS = APP_DIR / "requirements.txt"
+REQUIREMENTS_STAMP = VENV_DIR / "requirements.sha256"
+
+
+def say(message: str) -> None:
+    print(f"[Billing me softly] {message}", flush=True)
+
+
+class LauncherError(RuntimeError):
+    """Greška s porukom za korisnika."""
+
+
+# --- Putanje i postavke -----------------------------------------------------
+
+def data_dir() -> Path:
+    override = os.environ.get("BILLING_DATA_DIR")
+    return Path(override) if override else Path.home() / "BillingMeSoftly"
+
+
+def read_dotenv(path: Path) -> dict:
+    """Jednostavno KEY=VALUE čitanje .env (pokretač ne smije ovisiti o python-dotenv)."""
+    values = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return values
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def setting(name: str, default: str) -> str:
+    """Prava env varijabla ima prednost pred .env (isto kao config.py)."""
+    return os.environ.get(name) or read_dotenv(data_dir() / ".env").get(name) or default
+
+
+def venv_python() -> Path:
+    if IS_WINDOWS:
+        return VENV_DIR / "Scripts" / "python.exe"
+    return VENV_DIR / "bin" / "python"
+
+
+def pid_file() -> Path:
+    return data_dir() / "server.pid"
+
+
+def log_file() -> Path:
+    return data_dir() / "logs" / "server.log"
+
+
+# --- Priprema okruženja -------------------------------------------------------
+
+def ensure_python_version() -> None:
+    if sys.version_info < MIN_PYTHON:
+        raise LauncherError(
+            f"Potreban je Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} ili noviji "
+            f"(pokrenut je {sys.version.split()[0]}). Preuzmi ga s https://www.python.org/downloads/"
+        )
+
+
+def ensure_venv() -> None:
+    if venv_python().exists():
+        return
+    say(f"Prvo pokretanje: pripremam Python okruženje u {VENV_DIR} ...")
+    result = subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)])
+    if result.returncode != 0 or not venv_python().exists():
+        hint = ""
+        if sys.platform.startswith("linux"):
+            hint = " Na Debianu/Ubuntuu prvo instaliraj paket: sudo apt install python3-venv"
+        raise LauncherError(f"Ne mogu napraviti Python okruženje (.venv).{hint}")
+
+
+def requirements_hash() -> str:
+    return hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()
+
+
+def ensure_requirements() -> None:
+    wanted = requirements_hash()
+    try:
+        if REQUIREMENTS_STAMP.read_text(encoding="utf-8").strip() == wanted:
+            return
+    except OSError:
+        pass
+    say("Instaliram ovisnosti iz requirements.txt (može potrajati minutu-dvije) ...")
+    result = subprocess.run(
+        [str(venv_python()), "-m", "pip", "install", "--disable-pip-version-check", "-r", str(REQUIREMENTS)]
+    )
+    if result.returncode != 0:
+        raise LauncherError("Instalacija ovisnosti nije uspjela (vidi poruke iznad). Provjeri internetsku vezu i pokušaj ponovno.")
+    REQUIREMENTS_STAMP.write_text(wanted, encoding="utf-8")
+
+
+def ensure_api_key() -> None:
+    directory = data_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    env_path = directory / ".env"
+    if os.environ.get("GEMINI_API_KEY") or read_dotenv(env_path).get("GEMINI_API_KEY"):
+        return
+    if not sys.stdin or not sys.stdin.isatty():
+        raise LauncherError(
+            f"GEMINI_API_KEY nije postavljen. Pokreni start jednom iz terminala da ga upišeš, "
+            f"ili ga dodaj u {env_path} kao GEMINI_API_KEY=..."
+        )
+    say("Aplikaciji treba Google Gemini API ključ: https://aistudio.google.com/apikey")
+    api_key = input("Upiši GEMINI_API_KEY i pritisni Enter: ").strip()
+    if not api_key:
+        raise LauncherError("Ključ nije upisan. Pokreni start ponovno kad ga budeš imao.")
+    existing = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
+    with env_path.open("a", encoding="utf-8") as handle:
+        if existing and not existing.endswith("\n"):
+            handle.write("\n")
+        handle.write(f"GEMINI_API_KEY={api_key}\n")
+    if not IS_WINDOWS:
+        env_path.chmod(0o600)
+    say(f"Ključ je spremljen u {env_path}.")
+
+
+def prepare_environment() -> None:
+    ensure_python_version()
+    ensure_venv()
+    ensure_requirements()
+    ensure_api_key()
+
+
+# --- Server ------------------------------------------------------------------
+
+def probe(port: int) -> str:
+    """'ours' = odgovara ova aplikacija, 'other' = port drži nešto drugo, 'free' = nitko."""
+    url = f"http://127.0.0.1:{port}/manifest.webmanifest"
+    try:
+        with urllib.request.urlopen(url, timeout=2) as response:
+            body = response.read(4096)
+    except urllib.error.HTTPError:
+        return "other"
+    except (urllib.error.URLError, OSError):
+        return "free"
+    try:
+        return "ours" if json.loads(body.decode("utf-8")).get("name") == APP_NAME else "other"
+    except ValueError:
+        return "other"
+
+
+def rotate_log(path: Path) -> None:
+    try:
+        if path.stat().st_size > LOG_MAX_BYTES:
+            path.replace(path.with_name(path.name + ".1"))
+    except OSError:
+        pass
+
+
+def start_server(host: str, port: int) -> int:
+    log_path = log_file()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    rotate_log(log_path)
+    command = [str(venv_python()), str(APP_DIR / "receipt_ocr.py"), "--serve", "--host", host, "--port", str(port)]
+    env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+    with log_path.open("a", encoding="utf-8") as log:
+        log.write(f"\n===== {datetime.now():%Y-%m-%d %H:%M:%S} start.py: {' '.join(command)}\n")
+        log.flush()
+        options = dict(cwd=str(APP_DIR), env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        if IS_WINDOWS:
+            # Bez prozora i u vlastitoj grupi procesa: zatvaranje prozora start.bat ne gasi server.
+            options["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            options["start_new_session"] = True  # odvojeno od terminala (preživi njegovo zatvaranje)
+        process = subprocess.Popen(command, **options)
+    pid_file().write_text(json.dumps({"pid": process.pid, "port": port}), encoding="utf-8")
+    return process.pid
+
+
+def process_alive(pid: int) -> bool:
+    if IS_WINDOWS:
+        result = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True
+        )
+        return str(pid) in result.stdout
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def tail(path: Path, lines: int = 20) -> str:
+    try:
+        return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
+    except OSError:
+        return ""
+
+
+def wait_until_ready(pid: int, port: int) -> None:
+    deadline = time.monotonic() + READY_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        if probe(port) == "ours":
+            return
+        if not process_alive(pid):
+            raise LauncherError(f"Server se odmah zaustavio. Zadnje poruke iz {log_file()}:\n{tail(log_file())}")
+        time.sleep(0.5)
+    raise LauncherError(f"Server ne odgovara nakon {READY_TIMEOUT_SECONDS} s. Pogledaj {log_file()}.")
+
+
+def read_pid_file() -> dict:
+    try:
+        data = json.loads(pid_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def stop_server() -> int:
+    info = read_pid_file()
+    pid, port = info.get("pid"), info.get("port", DEFAULT_PORT)
+    if not pid or not process_alive(pid):
+        pid_file().unlink(missing_ok=True)
+        if probe(port) == "ours":
+            say(f"Server na portu {port} nije pokrenut ovim pokretačem; zaustavi ga tamo gdje je pokrenut.")
+            return 1
+        say("Server ne radi.")
+        return 0
+    if IS_WINDOWS:
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+    else:
+        os.killpg(os.getpgid(pid), signal.SIGTERM)
+    for _ in range(20):
+        if not process_alive(pid):
+            break
+        time.sleep(0.25)
+    pid_file().unlink(missing_ok=True)
+    say("Server je zaustavljen.")
+    return 0
+
+
+def open_browser(url: str) -> None:
+    if not webbrowser.open(url):
+        say(f"Otvori u pregledniku: {url}")
+
+
+# --- Glavni tok --------------------------------------------------------------
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Pokreni Billing me softly i otvori ga u pregledniku.")
+    parser.add_argument("--stop", action="store_true", help="zaustavi server pokrenut ovim pokretačem")
+    parser.add_argument("--status", action="store_true", help="ispiši radi li server")
+    parser.add_argument("--no-browser", action="store_true", help="ne otvaraj preglednik")
+    parser.add_argument("--port", type=int, help=f"port (zadano BMS_PORT ili {DEFAULT_PORT})")
+    parser.add_argument("--host", help=f"adresa (zadano BMS_HOST ili {DEFAULT_HOST}; 127.0.0.1 = samo ovo računalo)")
+    args = parser.parse_args(argv)
+
+    if args.stop:
+        return stop_server()
+
+    port = args.port or int(setting("BMS_PORT", str(DEFAULT_PORT)))
+    host = args.host or setting("BMS_HOST", DEFAULT_HOST)
+    url = f"http://localhost:{port}"
+
+    state = probe(port)
+    if args.status:
+        say({"ours": f"Radi: {url}", "other": f"Port {port} koristi drugi program.", "free": "Ne radi."}[state])
+        return 0 if state == "ours" else 1
+
+    try:
+        if state == "other":
+            raise LauncherError(f"Port {port} već koristi drugi program. Pokreni s --port 5001 (ili postavi BMS_PORT).")
+        if state == "ours":
+            say(f"Aplikacija već radi: {url}")
+        else:
+            prepare_environment()
+            say("Pokrećem server u pozadini ...")
+            pid = start_server(host, port)
+            wait_until_ready(pid, port)
+            say(f"Aplikacija radi: {url}  (log: {log_file()}; zaustavljanje: start --stop)")
+    except LauncherError as exc:
+        say(f"GREŠKA: {exc}")
+        return 1
+    except KeyboardInterrupt:
+        say("Prekinuto.")
+        return 1
+
+    if not args.no_browser:
+        open_browser(url)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -9,6 +9,7 @@ Receipt OCR and expense tracker. Google Gemini Vision reads receipt photos (item
 ## Running
 
 ```bash
+python start.py                                        # launcher (also start.bat / start.command / start.sh): first run sets up .venv + requirements + key, then every run starts the server in the background and opens the browser; --stop, --status, --port
 python bootstrap.py                                    # once: creates ~/BillingMeSoftly/, installs requirements.txt, asks for GEMINI_API_KEY
 python receipt_ocr.py --serve --host 0.0.0.0 --port 5000
 python receipt_ocr.py /path/to/receipt.jpg             # single image via CLI, saved straight to the DB
@@ -22,6 +23,7 @@ Settings come from real environment variables or `~/BillingMeSoftly/.env` (loade
 
 - `receipt_ocr.py` (~7,150 lines): the whole app. Roughly: prompts and categories → DB → image helpers → JSON parsing → Gemini client → batch pipeline → OneDrive/settings → `create_app()` routes → icons and inline templates → date helpers → phone HTML export → CLI `main()`.
 - `config.py`: constants and env-var defaults. `DATA_DIR` = `~/BillingMeSoftly` (override `BILLING_DATA_DIR`); `UPLOAD_DIR` and the DB live under it, never in the repo.
+- `start.py` (stdlib only, must run before any dependency is installed): `.venv/` in the app folder, requirements re-installed when the sha256 of `requirements.txt` differs from `.venv/requirements.sha256`, server started detached (Windows `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`, POSIX new session) with output to `DATA_DIR/logs/server.log`, pid in `DATA_DIR/server.pid`. "Already running" = `/manifest.webmanifest` answers with `name` "Billing me softly"; keep that route reachable before category setup. `BMS_PORT` / `BMS_HOST` from env or `.env`. `start.bat` is ASCII with CRLF and prefers `py -3` over `python` (the WindowsApps `python` is a Store stub).
 - `bootstrap.py`, `requirements.txt` (`flask`, `werkzeug`, `pillow`, `pillow-heif`, `requests`, `python-dotenv`).
 - `docs/screenshots/`: README images, made from a fictional demo database (never real receipts). Regenerate the same way if the UI changes.
 - Not in git (see `.gitignore`): `backups/` (local code/DB backups) and `HANDOFF.md` (local notes naming paths and testers). The repo is public: never commit either.
