@@ -32,17 +32,25 @@ uzme prvi slobodni (5001, 5002, ...) i zapamti ga kao BMS_PORT u .env, da
 adresa za mobitel ostane ista. Na Linuxu s grafičkim sučeljem doda aplikaciju
 u izbornik aplikacija (~/.local/share/applications).
 
+Pri prvom pokretanju (samo jednom; oznaka u <runtime>/desktop-shortcut.done)
+na radnu površinu stavi prečac "Billing me softly" s ikonom aplikacije
+(favicon iz receipt_ocr.py): na Windowsu .lnk, na macOS-u .command, na
+Linuxu .desktop. Obrisani prečac se ne vraća.
+
 Na Windowsu dvoklik na start.bat, na macOS-u start.command, na Linuxu ./start.sh.
 """
 
 import argparse
+import base64
 import hashlib
 import ipaddress
 import json
 import os
+import re
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -74,7 +82,8 @@ APP_DIR = _runtime_dir()
 # Datoteke koje čine aplikaciju u runtime folderu (obavezne + pokretači, da se
 # aplikacija može pokretati i izravno iz runtime foldera).
 RUNTIME_REQUIRED_FILES = ("receipt_ocr.py", "config.py", "requirements.txt", "start.py")
-RUNTIME_OPTIONAL_FILES = ("start.bat", "start.sh", "start.command", "LICENSE")
+# TornReceipt.png: izvor većih ikona aplikacije (PWA); bez njega se koristi 128 px favicon.
+RUNTIME_OPTIONAL_FILES = ("start.bat", "start.sh", "start.command", "LICENSE", "TornReceipt.png")
 # Runtime folder pamti izvorni folder, pa start.py pokrenut iz runtime foldera
 # i dalje preuzima promjene (npr. nakon git pull u izvornom folderu).
 SOURCE_RECORD = APP_DIR / "source.txt"
@@ -492,6 +501,134 @@ def ensure_linux_menu_entry(port: int) -> None:
     say(f"Dodano u izbornik aplikacija: {APP_NAME} ({entry})")
 
 
+# --- Prečac na radnoj površini (samo pri prvom pokretanju) -------------------
+
+SHORTCUT_NAME = APP_NAME
+SHORTCUT_MARKER = APP_DIR / "desktop-shortcut.done"
+
+
+def favicon_png() -> bytes:
+    """Favicon aplikacije (128 px PNG) iz _APP_ICON_PNG_B64 u receipt_ocr.py;
+    pokretač ne smije uvoziti receipt_ocr (Flask još nije instaliran)."""
+    source = (APP_DIR / "receipt_ocr.py").read_text(encoding="utf-8")
+    match = re.search(r"^_APP_ICON_PNG_B64 = \((.*?)^\)", source, re.S | re.M)
+    if not match:
+        raise LauncherError("favicon nije pronađen u receipt_ocr.py")
+    return base64.b64decode("".join(re.findall(r'"([^"]*)"', match.group(1))))
+
+
+def png_to_ico(png: bytes) -> bytes:
+    """ICO s jednom PNG slikom (Windows Vista i noviji to podržavaju); do 256 px."""
+    width, height = struct.unpack(">II", png[16:24])
+    header = struct.pack("<HHH", 0, 1, 1)
+    entry = struct.pack("<BBBBHHII", width % 256, height % 256, 0, 0, 1, 32, len(png), 6 + 16)
+    return header + entry + png
+
+
+def _desktop_dir():
+    if IS_WINDOWS:
+        # Radna površina može biti preusmjerena u OneDrive; Windows zna gdje je.
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
+            capture_output=True, text=True,
+        )
+        path = result.stdout.strip()
+        return Path(path) if path else None
+    if sys.platform.startswith("linux"):
+        # Naziv je lokaliziran (npr. "Radna površina"); xdg-user-dir ga zna.
+        try:
+            result = subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True, text=True)
+            path = result.stdout.strip()
+            if path and Path(path) != Path.home():
+                return Path(path)
+        except OSError:
+            pass
+    desktop = Path.home() / "Desktop"
+    return desktop if desktop.is_dir() else None
+
+
+def _windows_shortcut(desktop: Path, icon_png: Path) -> Path:
+    icon = APP_DIR / "favicon.ico"
+    icon.write_bytes(png_to_ico(icon_png.read_bytes()))
+    link = desktop / f"{SHORTCUT_NAME}.lnk"
+    script = (
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:BMS_LNK); "
+        "$s.TargetPath = $env:BMS_TARGET; $s.WorkingDirectory = $env:BMS_WORKDIR; "
+        "$s.IconLocation = $env:BMS_ICON + ',0'; $s.Description = $env:BMS_DESC; $s.Save()"
+    )
+    # Putanje idu kroz varijable okoline, da razmaci i navodnici ne lome naredbu.
+    env = dict(os.environ, BMS_LNK=str(link), BMS_TARGET=str(APP_DIR / "start.bat"),
+               BMS_WORKDIR=str(APP_DIR), BMS_ICON=str(icon), BMS_DESC="Pokreni Billing me softly")
+    result = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                            env=env, capture_output=True, text=True)
+    if result.returncode != 0 or not link.exists():
+        raise LauncherError((result.stderr or result.stdout).strip() or "PowerShell nije napravio prečac")
+    return link
+
+
+def _macos_shortcut(desktop: Path, icon_png: Path) -> Path:
+    link = desktop / f"{SHORTCUT_NAME}.command"
+    link.write_text(f'#!/bin/sh\nexec "{APP_DIR / "start.command"}" "$@"\n', encoding="utf-8")
+    link.chmod(0o755)
+    # Ikona datoteke postavlja se kroz AppKit (NSWorkspace setIcon); neuspjeh nije greška.
+    script = (
+        'use framework "AppKit"\n'
+        "on run argv\n"
+        "set img to current application's NSImage's alloc()'s initWithContentsOfFile:(item 1 of argv)\n"
+        "current application's NSWorkspace's sharedWorkspace()'s setIcon:img forFile:(item 2 of argv) options:0\n"
+        "end run\n"
+    )
+    subprocess.run(["osascript", "-", str(icon_png), str(link)], input=script, text=True, capture_output=True)
+    return link
+
+
+def _linux_shortcut(desktop: Path, icon_png: Path) -> Path:
+    link = desktop / "billing-me-softly.desktop"
+    link.write_text("\n".join([
+        "[Desktop Entry]",
+        "Type=Application",
+        f"Name={SHORTCUT_NAME}",
+        "Comment=Računi i kućni troškovi",
+        f'Exec="{APP_DIR / "start.command"}"',
+        f"Icon={icon_png}",
+        "Terminal=true",
+        "Categories=Office;Finance;",
+        "",
+    ]), encoding="utf-8")
+    link.chmod(0o755)
+    # GNOME pokreće .desktop s radne površine tek kad je označen kao pouzdan.
+    try:
+        subprocess.run(["gio", "set", str(link), "metadata::trusted", "true"], capture_output=True)
+    except OSError:
+        pass
+    return link
+
+
+def ensure_desktop_shortcut() -> None:
+    """Prečac na radnoj površini, samo pri prvom pokretanju (oznaka se zapiše i
+    kad ne uspije, da se pokušaj ne ponavlja pri svakom pokretanju)."""
+    if SHORTCUT_MARKER.exists():
+        return
+    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return  # bez grafičkog sučelja nema radne površine; pokušaj kad je bude
+    try:
+        desktop = _desktop_dir()
+        if desktop is None:
+            raise LauncherError("radna površina nije pronađena")
+        icon_png = APP_DIR / "favicon.png"
+        icon_png.write_bytes(favicon_png())
+        if IS_WINDOWS:
+            link = _windows_shortcut(desktop, icon_png)
+        elif sys.platform == "darwin":
+            link = _macos_shortcut(desktop, icon_png)
+        else:
+            link = _linux_shortcut(desktop, icon_png)
+        say(f"Prečac na radnoj površini: {link}")
+    except (LauncherError, OSError) as exc:
+        say(f"Prečac na radnoj površini nije napravljen ({exc}); aplikaciju pokreći s {APP_DIR}.")
+    SHORTCUT_MARKER.write_text(datetime.now().isoformat(timespec="seconds"), encoding="utf-8")
+
+
 def open_browser(url: str) -> None:
     if not webbrowser.open(url):
         say(f"Otvori u pregledniku: {url}")
@@ -560,6 +697,7 @@ def main(argv=None) -> int:
             say(f"Aplikacija radi: {url}{also_local}")
             say(f"Log: {log_file()}; zaustavljanje: start --stop")
         ensure_linux_menu_entry(port)
+        ensure_desktop_shortcut()
     except LauncherError as exc:
         say(f"GREŠKA: {exc}")
         return 1

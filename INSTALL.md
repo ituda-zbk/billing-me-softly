@@ -19,6 +19,8 @@ Ako je aplikacija preuzeta kao ZIP (a ne `git clone`), sustav moze blokirati prv
 
 Aplikacija se pokrece iz vlastitog foldera `~/billing_me_softly_runtime` (na Windowsu `C:\Users\<ime>\billing_me_softly_runtime`; promjena: `BMS_RUNTIME_DIR`), a ne iz foldera u koji je preuzeta: svako pokretanje u taj folder kopira datoteke aplikacije koje su se promijenile (npr. nakon `git pull`). U njega se kopiraju i pokretaci, pa se aplikacija moze pokretati i odande; tada promjene uzima iz zapamcenog izvornog foldera (`source.txt`). Podaci ostaju u `~/BillingMeSoftly`.
 
+Prvo pokretanje stavi na radnu povrsinu precac **Billing me softly** s ikonom aplikacije (Windows `.lnk`, macOS `.command`, Linux `.desktop`), samo jednom: obrisani precac se ne vraca (oznaka `desktop-shortcut.done` u runtime folderu; obrisi je za novi precac).
+
 Prvo pokretanje pripremi okruzenje: privatno Python okruzenje u `~/billing_me_softly_runtime/.venv` (sistemski Python ostaje netaknut; na Debianu/Ubuntuu treba paket `python3-venv`), ovisnosti iz `requirements.txt`, data direktorij i `GEMINI_API_KEY` (pita jednom, sprema u `~/BillingMeSoftly/.env`). Svako pokretanje zatim pokrene server u pozadini (prozor se moze zatvoriti) i otvori aplikaciju u pregledniku na mreznoj adresi racunala (npr. `http://192.168.1.21:5000/`, ista adresa radi i s mobitela u istoj mrezi); bez mreze (ili s `--host 127.0.0.1`) na `http://localhost:5000/`. Ako aplikacija vec radi, samo otvori preglednik.
 
 | Naredba | Opis |
