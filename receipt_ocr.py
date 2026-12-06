@@ -2417,6 +2417,7 @@ def _render_detail(
     pending_payloads: Optional[List[dict]] = None,
     form_error: Optional[str] = None,
     source_path: Optional[str] = None,
+    mismatch_warning: Optional[str] = None,
 ) -> str:
     """Stranica računa (DETAIL_TEMPLATE): novi račun u review nizu (is_new) ili
     spremljeni račun. Gumbi za rotaciju samo za pravu sliku, ne za oznaku
@@ -2447,6 +2448,7 @@ def _render_detail(
         format_date=_format_date_for_display,
         form_error=form_error,
         source_path=source_path,
+        mismatch_warning=mismatch_warning,
     )
 
 
@@ -3208,9 +3210,13 @@ def create_app(db_path: str, default_lang: str) -> Flask:
         # Oznaka nije putanja: abspath bi manual://<id> pretvorio u /…/manual:/<id>.
         updated_payload["image"] = image_path if _is_placeholder(image_path) else os.path.abspath(image_path)
 
-        # --- VALIDACIJA: obavezna polja + datum ne u budućnosti ---
+        # --- VALIDACIJA: obavezna polja + datum ne u budućnosti; zatim zbroj
+        # stavki ≠ Ukupno, osim ako je korisnik odabrao "Spremi svejedno" ---
         error_msg = _validate_receipt_payload(updated_payload)
-        if error_msg:
+        mismatch = None
+        if not error_msg and request.form.get("accept_mismatch") != "1":
+            mismatch = _sum_mismatch_message(updated_payload)
+        if error_msg or mismatch:
             return _render_detail(
                 {"id": None, "image_path": image_path},
                 updated_payload,
@@ -3221,6 +3227,7 @@ def create_app(db_path: str, default_lang: str) -> Flask:
                 pending_payloads=pending_payloads,
                 form_error=error_msg,
                 source_path=request.form.get("source_path") or "",
+                mismatch_warning=mismatch,
             )
 
         # --- Ako je sve u redu, spremi u DB ---
@@ -3417,13 +3424,16 @@ def create_app(db_path: str, default_lang: str) -> Flask:
         data = fetch_receipt_payload(row, db_path)
         saved = request.args.get("saved") == "1"
         form_error = None
+        mismatch = None
 
         if request.method == "POST":
             updated_payload = apply_form_updates(data, request.form)
 
             # --- VALIDACIJA: ista obavezna polja kao pri spremanju novog računa ---
             form_error = _validate_receipt_payload(updated_payload)
-            if not form_error:
+            if not form_error and request.form.get("accept_mismatch") != "1":
+                mismatch = _sum_mismatch_message(updated_payload)
+            if not form_error and not mismatch:
                 update_receipt_record(receipt_id, updated_payload, db_path)
                 return redirect(url_for("receipt_detail", receipt_id=receipt_id, saved=1))
             data, saved = updated_payload, False
@@ -3437,6 +3447,7 @@ def create_app(db_path: str, default_lang: str) -> Flask:
             default_lang=default_lang,
             saved=saved,
             form_error=form_error,
+            mismatch_warning=mismatch,
         )
 
     @app.route("/receipt/<int:receipt_id>/delete", methods=["POST"])
@@ -4174,6 +4185,11 @@ BASE_STYLE = """
   .alert-success {
     border-left-color: var(--success);
     color: var(--success);
+  }
+
+  .alert-warning {
+    border-left-color: #C98A00;
+    color: var(--ink);
   }
 
   .alert-info {
@@ -5641,6 +5657,10 @@ DETAIL_TEMPLATE = (
       }
       .sum-badge.is-ok { color: var(--success); border-color: var(--success); }
       .sum-badge.is-off { color: var(--stamp-dark); border-color: var(--stamp); }
+      #sum-warning { display: flex; flex-direction: column; gap: 0.35rem; }
+      #sum-warning[hidden] { display: none; }
+      #sum-warning-text { font-family: var(--font-display); font-weight: 700; }
+      .sum-warning-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.3rem; }
 
       /* --- Mobitel: stavke kao kartice, akcije u traci zalijepljenoj za dno --- */
       @media (max-width: 600px) {
@@ -5957,6 +5977,15 @@ DETAIL_TEMPLATE = (
               <span class="sum-badge" id="sum-badge" aria-live="polite"></span>
             </div>
             <div class="alert alert-error" id="items-error" role="alert" hidden>Račun mora imati barem jednu stavku.</div>
+            <div class="alert alert-warning" id="sum-warning" role="alert" {% if not mismatch_warning %}hidden{% endif %}>
+              <span>Zbroj stavki se ne slaže s iznosom Ukupno:</span>
+              <span id="sum-warning-text">{{ mismatch_warning or '' }}</span>
+              <span class="small-text">Provjeri stavke i ukupni iznos ili spremi račun takav kakav je.</span>
+              <div class="sum-warning-actions">
+                <button class="button button-primary" type="submit" name="accept_mismatch" value="1" id="accept-mismatch">Spremi svejedno</button>
+                <button class="button button-secondary" type="button" id="fix-mismatch">Ispravi</button>
+              </div>
+            </div>
             <p class="small-text form-footnote"><span class="req">*</span> Obavezno polje.</p>
 
             <div class="actions">
@@ -6007,22 +6036,29 @@ DETAIL_TEMPLATE = (
           return value.toFixed(2).replace('.', ',');
         }
 
-        function recalcItemsSum() {
-          const inputs = document.querySelectorAll('input[name="item-total-price"]');
+        // Zbroj stavki i Ukupno; mismatch = razlika veća od TOTAL_TOLERANCE.
+        function currentSums() {
           let sum = 0;
-
-          inputs.forEach(function (input) {
+          document.querySelectorAll('input[name="item-total-price"]').forEach(function (input) {
             const val = parseEuro(input.value);
             if (isFinite(val)) {
               sum += val;
             }
           });
+          const totalInput = document.querySelector('input[name="total"]');
+          const total = totalInput ? parseEuro(totalInput.value) : NaN;
+          const mismatch = isFinite(total) && Math.abs(sum - total) > {{ total_tolerance }};
+          return { sum: sum, total: total, mismatch: mismatch };
+        }
+
+        function recalcItemsSum() {
+          const sums = currentSums();
+          const sum = sums.sum;
+          const total = sums.total;
 
           // Značka "zbroj stavki vs. ukupno" ispod stavki (#items-sum-wrapper)
           const badge = document.getElementById('sum-badge');
           if (badge) {
-            const totalInput = document.querySelector('input[name="total"]');
-            const total = totalInput ? parseEuro(totalInput.value) : NaN;
             badge.classList.remove('is-ok', 'is-off');
             if (!isFinite(total)) {
               badge.textContent = 'Σ stavke ' + formatEuro(sum);
@@ -6092,7 +6128,37 @@ DETAIL_TEMPLATE = (
           if (!hasItems) {
             event.preventDefault();
             errorBox.scrollIntoView({ block: 'center' });
+            return;
           }
+          // Zbroj stavki ≠ Ukupno: upozori i ponudi "Spremi svejedno" (taj gumb šalje
+          // accept_mismatch=1, pa ga ova provjera propušta; poslužitelj provjerava isto).
+          if (event.submitter && event.submitter.id === 'accept-mismatch') return;
+          const sums = currentSums();
+          if (sums.mismatch) {
+            event.preventDefault();
+            showSumWarning(sums);
+          }
+        });
+
+        const sumWarning = document.getElementById('sum-warning');
+
+        function showSumWarning(sums) {
+          document.getElementById('sum-warning-text').textContent =
+            'Σ ' + formatEuro(sums.sum) + ' ≠ ukupno ' + formatEuro(sums.total);
+          sumWarning.hidden = false;
+          sumWarning.scrollIntoView({ block: 'center' });
+          document.getElementById('accept-mismatch').focus({ preventScroll: true });
+        }
+
+        // Upozorenje vrijedi za iznose iz trenutka spremanja: promjena iznosa ga skriva.
+        document.addEventListener('input', function (event) {
+          const name = event.target && event.target.name;
+          if (name === 'item-total-price' || name === 'total') sumWarning.hidden = true;
+        });
+
+        document.getElementById('fix-mismatch').addEventListener('click', function () {
+          sumWarning.hidden = true;
+          document.getElementById('total-input').focus();
         });
 
         document.getElementById('add-item').addEventListener('click', function () {
@@ -7256,6 +7322,24 @@ def _validate_receipt_payload(payload: dict) -> Optional[str]:
             problems.append(f"Stavka {number}: nedostaje {', '.join(missing)}.")
 
     return " ".join(problems) or None
+
+
+def _format_amount(value: float) -> str:
+    return f"{value:.2f}".replace(".", ",")
+
+
+def _sum_mismatch_message(payload: dict) -> Optional[str]:
+    """"Σ 46,71 ≠ ukupno 46,19" kad se zbroj stavki i Ukupno razlikuju više od
+    TOTAL_TOLERANCE; inače None. Isti tekst kao značka ispod stavki."""
+    total = payload.get("total")
+    if total is None:
+        return None
+    items_sum = float(sum(
+        item.get("total_price") or 0.0 for item in payload.get("items") or []
+    ))
+    if abs(items_sum - total) <= TOTAL_TOLERANCE:
+        return None
+    return f"Σ {_format_amount(items_sum)} ≠ ukupno {_format_amount(total)}"
 
 
 def _build_receipt_data_from_payload(
