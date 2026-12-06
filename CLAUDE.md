@@ -20,7 +20,7 @@ Settings come from real environment variables or `~/BillingMeSoftly/.env` (loade
 
 ## Layout
 
-- `receipt_ocr.py` (~7,150 lines): the whole app. Roughly: prompts and categories → DB → image helpers → JSON parsing → Gemini client → batch pipeline → OneDrive/settings → `create_app()` routes → icons and inline templates → date helpers → phone HTML export → CLI `main()`.
+- `receipt_ocr.py` (~7,150 lines): the whole app. Roughly: prompts and category presets → DB → image helpers → JSON parsing → Gemini client → batch pipeline → OneDrive/settings → `create_app()` routes → icons and inline templates → date helpers → phone HTML export → CLI `main()`.
 - `config.py`: constants and env-var defaults. `DATA_DIR` = `~/BillingMeSoftly` (override `BILLING_DATA_DIR`); `UPLOAD_DIR` and the DB live under it, never in the repo.
 - `bootstrap.py`, `requirements.txt` (`flask`, `werkzeug`, `pillow`, `pillow-heif`, `requests`, `python-dotenv`).
 - `docs/screenshots/`: README images, made from a fictional demo database (never real receipts). Regenerate the same way if the UI changes.
@@ -48,7 +48,7 @@ Upload (`/upload`) or folder/OneDrive import (`/import_onedrive`) → sha256 of 
 
 ## Database
 
-`init_db()` creates two tables and runs idempotent migrations on every start:
+`init_db()` creates three tables (`categories` is described under Categories) and runs idempotent migrations on every start:
 
 - `receipts`: `image_path` (unique), `language`, `total`, `items_sum`, `date` (`YYYY-MM-DD`), `time`, `warranty`, `image_hash` (indexed), timestamps.
 - `receipt_items`: one row per item, `receipt_id` FK with `ON DELETE CASCADE`, `position`, `description`, `category`, `quantity`, `unit_price`, `total_price`.
@@ -63,15 +63,23 @@ No JSON blob is stored: `fetch_receipt_payload()` rebuilds the `{image, language
 
 ## Categories
 
-Single source of truth: `CATEGORIES` in `receipt_ocr.py`, a list of `(name, description)` pairs. From it come the prompt enum and `_GEMINI_CATEGORY_RULES`, dashboard row order, the form's `<select>`, and tooltips. `CATEGORY_ICONS` (inline Lucide SVGs) uses the same names. The DB stores the literal name, so renaming a category means changing `CATEGORIES`, `CATEGORY_ICONS` **and** adding old → new to `LEGACY_CATEGORY_RENAMES` (`_migrate_category_names()` rewrites stored rows; `normalize_category()` maps names the model still returns).
+Categories are **data**, set by the user: table `categories` (`name` PK, `position`, `description`, `icon` = key into `CATEGORY_ICON_LIBRARY`). Active ones live in module-level `CATEGORIES` / `CATEGORY_NAMES` / `CATEGORY_DESCRIPTIONS` / `CATEGORY_ICON_KEYS` / `CATEGORY_ICONS` / `CATEGORY_ICON_SVG`, filled by `set_active_categories()`, which mutates them **in place** (Jinja globals hold the same objects; never rebind them). From them come the prompts (`gemini_vision_prompt()`, `gemini_batch_prompt(n)`, built per request), dashboard row order, the form's `<select>`, tooltips and the phone export.
+
+- **First run.** `init_db()` → `_seed_categories_for_existing_data()` (a DB that has items but no `categories` rows predates the wizard and gets `DEFAULT_CATEGORIES`, so existing users never see the wizard) → `_activate_categories()` (empty table = `DEFAULT_CATEGORIES` in memory only, e.g. for the CLI). In the web app, `require_category_setup` (`before_request`) redirects everything except icons/manifest/sw to `/setup/categories` until the table has rows.
+- **Wizard** (`/setup/categories`, `CATEGORY_WIZARD_TEMPLATE`): first run = preset (`CATEGORY_PRESETS`: recommended 19, basic 8, empty) → edit → review; later, from Postavke = edit → review starting from the current list. Rows carry `original` (the existing name they came from); `parse_category_wizard()` validates and derives renames/removals, `save_categories()` rewrites `receipt_items` in one transaction (renames via temporary names so swaps work; removed → `Ostalo`).
+- **`FALLBACK_CATEGORY` ("Ostalo")** always exists, is always last and cannot be renamed or removed: the dashboard, year chart and uncategorised items rely on it.
+- Names must not contain `{ } | "`, descriptions not `{ }` (batch prompt goes through `str.format()`; `|` and `"` delimit the enum in the JSON schema).
+- Prompt example lines that name specific categories (`_GEMINI_CATEGORY_EXAMPLE_RULES`) are included only when all those categories are active; with the recommended set the prompt is unchanged from before the wizard.
+- `LEGACY_CATEGORY_RENAMES` (2026-10 rename) still runs on start and in `normalize_category()`, but only when the new name is active and the old name is not (a user may create a category called "Hrana" again).
+- Icon keys in `CATEGORY_ICON_LIBRARY` are stored in the DB: add new icons freely, never rename a key.
 
 ## Routes
 
-`/` dashboard (filters incl. `item_search`, year chart, category × month table), `/category_items`, `/upload`, `/import_onedrive`, `/batch/<id>` (+ `status.json`, `review`), `/receipt/save_new`, `/receipt/discard_new`, `/receipt/<id>` (view/edit), `/receipt/<id>/delete`, `/receipt/<id>/attach_image`, `/receipt/<id>/image`, `/preview_image`, `/rotate_image_action`, `/settings` (+ `local`, `onedrive/*`), `/export_mobile`, PWA (`/manifest.webmanifest`, `/sw.js`, `/icon-<size>.png`, `/favicon.*`).
+`/` dashboard (filters incl. `item_search`, year chart, category × month table), `/category_items`, `/upload`, `/import_onedrive`, `/batch/<id>` (+ `status.json`, `review`), `/receipt/save_new`, `/receipt/discard_new`, `/receipt/<id>` (view/edit), `/receipt/<id>/delete`, `/receipt/<id>/attach_image`, `/receipt/<id>/image`, `/preview_image`, `/rotate_image_action`, `/setup/categories` (wizard), `/settings` (+ `local`, `onedrive/*`), `/export_mobile`, PWA (`/manifest.webmanifest`, `/sw.js`, `/icon-<size>.png`, `/favicon.*`).
 
 ## Frontend
 
-All HTML/CSS/JS is inline in Jinja template strings (`INDEX_TEMPLATE`, `DETAIL_TEMPLATE`, `CATEGORY_ITEMS_TEMPLATE`, `SETTINGS_TEMPLATE`, `BATCH_STATUS_TEMPLATE`), built by concatenating shared pieces. Every template's `<head>` takes `FONT_LINKS`, `ICON_LINKS` and `MOBILE_HEAD` (viewport, manifest, service worker, `CLIENT_RESIZE_JS`), and its CSS starts from `BASE_STYLE` (the "Ledger & Ink" design: CSS variables `--paper`/`--ink`/`--stamp`, IBM Plex Mono for numbers, `.button-primary/-secondary/-onbar`, ledger zebra tables, `.warranty-pill`). New pages reuse these instead of a parallel style, and put the logo in `.topbar-brand`.
+All HTML/CSS/JS is inline in Jinja template strings (`INDEX_TEMPLATE`, `DETAIL_TEMPLATE`, `CATEGORY_ITEMS_TEMPLATE`, `SETTINGS_TEMPLATE`, `CATEGORY_WIZARD_TEMPLATE`, `BATCH_STATUS_TEMPLATE`), built by concatenating shared pieces. Every template's `<head>` takes `FONT_LINKS`, `ICON_LINKS` and `MOBILE_HEAD` (viewport, manifest, service worker, `CLIENT_RESIZE_JS`), and its CSS starts from `BASE_STYLE` (the "Ledger & Ink" design: CSS variables `--paper`/`--ink`/`--stamp`, IBM Plex Mono for numbers, `.button-primary/-secondary/-onbar`, ledger zebra tables, `.warranty-pill`). New pages reuse these instead of a parallel style, and put the logo in `.topbar-brand`.
 
 - **Mobile breakpoint is 600 px.** `.only-mobile` / `.only-desktop` hold two layouts in one template; tap targets ≥44 px; inputs `font-size: 16px` (else iOS zooms). Check every template change on desktop too: the view above 600 px must not change.
 - File inputs are hidden with `.visually-hidden` inside a `<label>` (iOS won't open a `display:none` input) and auto-submit through `window.bmsSubmitUpload()`, which shrinks the image in the browser and falls back to the original on any error.

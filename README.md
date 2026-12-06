@@ -14,7 +14,7 @@
 
 ## Features
 
-- **OCR with Gemini Vision.** Extracts line items, quantities, prices, date, time and total from receipt photos (PNG, JPG, WebP, HEIC, TIFF) and assigns each item one of 19 expense categories. Receipts that print the same date in several formats (e.g. `14.09.26` in the fiscal part and `26/09/14` on the card-terminal slip) are resolved to a single correct date instead of confusing year and day.
+- **OCR with Gemini Vision.** Extracts line items, quantities, prices, date, time and total from receipt photos (PNG, JPG, WebP, HEIC, TIFF) and assigns each item one of your expense categories. Receipts that print the same date in several formats (e.g. `14.09.26` in the fiscal part and `26/09/14` on the card-terminal slip) are resolved to a single correct date instead of confusing year and day.
 - **Batch upload.** Upload up to 100 photos at once or import them from a *network place*: a folder on disk (for example a synced OneDrive folder) or a OneDrive cloud folder read through Microsoft Graph, chosen on the **Postavke** (settings) page. Processing runs in the background with a live per-image progress page; images that fail OCR are not kept, and folder originals stay in place for a retry.
 - **Phone-friendly.** Responsive layout below 600 px with *Slikaj račun* (camera) and *Iz galerije* buttons, month cards instead of wide tables, and "Add to Home Screen" / PWA support (Android share target over HTTPS).
 - **Smaller uploads.** The browser shrinks photos to 50% of their width and height before sending (never below 750 px on the short side), after hashing the original so duplicate detection stays exact. Any failure falls back to sending the original.
@@ -92,9 +92,11 @@ Your data is stored locally. The one exception: receipt images are sent to Googl
 
 ## Expense categories
 
-Namirnice, Kava/piće/duhan, Dom i kućanstvo, Ljubimci, Zdravlje, Odjeća i obuća, Djeca i obrazovanje, Sport i rekreacija, Prijevoz, Osiguranje, Telekom i pretplate, Struja, Voda, Plin, Odvoz otpada, Komunalna naknada, Naknada za vode, Slobodno vrijeme, Ostalo.
+On first start the app opens a short wizard: pick a starting set, then rename, add, remove, reorder and re-describe categories and choose their icons. You can change them later under **Postavke → Kategorije troškova**; renaming a category also renames it on every saved item, and items of a removed category move to *Ostalo*.
 
-Each category has a longer description (shown as a tooltip in the UI and sent to Gemini to guide classification).
+Starting sets: the recommended 19 (Namirnice, Kava/piće/duhan, Dom i kućanstvo, Ljubimci, Zdravlje, Odjeća i obuća, Djeca i obrazovanje, Sport i rekreacija, Prijevoz, Osiguranje, Telekom i pretplate, Struja, Voda, Plin, Odvoz otpada, Komunalna naknada, Naknada za vode, Slobodno vrijeme, Ostalo), a basic 8 with utilities merged, or an empty list.
+
+Each category has a description, shown as a tooltip in the UI and sent to Gemini to guide classification: the more specific it is, the better items are sorted.
 
 ## Contributing
 

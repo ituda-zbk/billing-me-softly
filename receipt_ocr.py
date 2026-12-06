@@ -78,72 +78,145 @@ PRAVILA ZA DATUM:
 """.strip()
 
 
-# Kategorije troškova: (naziv, opis). Jedini izvor istine za Gemini prompt,
-# dashboard, padajuće izbornike na računu, ikone i tooltipove. Baza sprema
-# doslovni naziv, pa preimenovanje traži i unos u LEGACY_CATEGORY_RENAMES
-# (migracija postojećih stavki u init_db()). Opisi ne smiju sadržavati
+# Kategorije troškova su podaci u bazi (tablica categories), a postavlja ih
+# korisnik u čarobnjaku (/setup/categories) pri prvom pokretanju ili kasnije iz
+# Postavki. DEFAULT_CATEGORIES je preporučeni skup: (naziv, opis, ikona), gdje je
+# ikona ključ iz CATEGORY_ICON_LIBRARY. Baza stavki sprema doslovni naziv, pa
+# čarobnjak pri preimenovanju prepisuje i stavke. Opisi ne smiju sadržavati
 # vitičaste zagrade jer pravila idu kroz str.format() batch predloška.
-CATEGORIES = [
+DEFAULT_CATEGORIES = [
     ("Namirnice",
      "Hrana i bezalkoholna pića kupljena u trgovini, pekari, mesnici ili na tržnici: "
-     "kruh, mlijeko, meso, voće i povrće, slatkiši, grickalice, kava i čaj za kuću, voda i sokovi."),
+     "kruh, mlijeko, meso, voće i povrće, slatkiši, grickalice, kava i čaj za kuću, voda i sokovi.",
+     "apple"),
     ("Kava, piće i duhan",
      "Kava i pića popijena u kafiću ili baru, alkoholna pića kupljena bilo gdje (pivo, vino, žestice), "
-     "cigarete, duhan, e-cigarete i punjenja."),
+     "cigarete, duhan, e-cigarete i punjenja.",
+     "coffee"),
     ("Dom i kućanstvo",
      "Potrošni materijal za kućanstvo (sredstva za čišćenje i pranje, toaletni papir, higijena i kozmetika, "
      "vrećice, žarulje, baterije) te dom i održavanje: popravci, alat, građevinski materijal, namještaj, "
-     "kućanski aparati, posuđe, vrt, usluge majstora."),
+     "kućanski aparati, posuđe, vrt, usluge majstora.",
+     "house"),
     ("Ljubimci",
      "Sve za kućne ljubimce: hrana i poslastice, pijesak, oprema i igračke, veterinar, cijepljenje, "
-     "lijekovi za životinje, šišanje, čuvanje."),
+     "lijekovi za životinje, šišanje, čuvanje.",
+     "paw"),
     ("Zdravlje",
      "Lijekovi i dodaci prehrani iz ljekarne, participacije, liječnički pregledi i privatne ordinacije, "
-     "stomatolog, laboratorij, fizioterapija, optika (naočale, leće), medicinska pomagala."),
+     "stomatolog, laboratorij, fizioterapija, optika (naočale, leće), medicinska pomagala.",
+     "pill"),
     ("Odjeća i obuća",
      "Odjeća, obuća, donje rublje, modni dodaci (torbe, remeni, nakit), popravak i kemijsko čišćenje "
-     "odjeće i obuće. Oprema za određeni sport ide u Sport i rekreacija."),
+     "odjeće i obuće. Oprema za određeni sport ide u Sport i rekreacija.",
+     "shirt"),
     ("Djeca i obrazovanje",
      "Vrtić, škola i fakultet (školarine, udžbenici, školski pribor, ekskurzije, produženi boravak, "
-     "školska kuhinja), dječje izvanškolske aktivnosti i treninzi, igračke te tečajevi i edukacije odraslih."),
+     "školska kuhinja), dječje izvanškolske aktivnosti i treninzi, igračke te tečajevi i edukacije odraslih.",
+     "backpack"),
     ("Sport i rekreacija",
      "Sportska oprema i obuća za sport, bicikli i oprema, teretana, bazen, članarine sportskih klubova "
-     "i rekreacije odraslih, najam terena, skijaške karte."),
+     "i rekreacije odraslih, najam terena, skijaške karte.",
+     "sneaker"),
     ("Prijevoz",
      "Gorivo i punjenje električnog auta, servis, dijelovi i gume, autopraonica, registracija i tehnički "
-     "pregled, parking, cestarine i vinjete, javni gradski prijevoz, taksi. Osiguranje vozila ide u Osiguranje."),
+     "pregled, parking, cestarine i vinjete, javni gradski prijevoz, taksi. Osiguranje vozila ide u Osiguranje.",
+     "car"),
     ("Osiguranje",
      "Sve police osiguranja: obvezno (AO) i kasko osiguranje vozila, osiguranje stana ili kuće, životno, "
-     "dopunsko i dodatno zdravstveno, putno osiguranje."),
+     "dopunsko i dodatno zdravstveno, putno osiguranje.",
+     "umbrella"),
     ("Telekom i pretplate",
      "Internet, fiksni i mobilni telefon, bonovi, TV paketi i HRT pristojba, streaming servisi "
      "(Netflix, Spotify, YouTube Premium, Disney+), pretplate na aplikacije, cloud i softver, "
-     "digitalne članarine i pretplate na novine."),
+     "digitalne članarine i pretplate na novine.",
+     "phone"),
     ("Struja",
-     "Računi za električnu energiju (HEP ili drugi opskrbljivač), akontacije i godišnji obračun."),
+     "Računi za električnu energiju (HEP ili drugi opskrbljivač), akontacije i godišnji obračun.",
+     "bolt"),
     ("Voda",
      "Računi za vodoopskrbu i odvodnju (voda, odvodnja, pročišćavanje otpadnih voda). "
-     "Naknada za uređenje voda (NUV) ide u Naknada za vode."),
+     "Naknada za uređenje voda (NUV) ide u Naknada za vode.",
+     "droplet"),
     ("Plin",
-     "Računi za plin: akontacije i obračun prirodnog plina, plinske boce."),
+     "Računi za plin: akontacije i obračun prirodnog plina, plinske boce.",
+     "flame"),
     ("Odvoz otpada",
-     "Računi za odvoz i zbrinjavanje komunalnog otpada, službene vrećice za otpad, odvoz glomaznog otpada."),
+     "Računi za odvoz i zbrinjavanje komunalnog otpada, službene vrećice za otpad, odvoz glomaznog otpada.",
+     "trash"),
     ("Komunalna naknada",
      "Komunalna naknada koju grad ili općina naplaćuje za stan, kuću, garažu ili poslovni prostor "
-     "(obično u ratama), te jednokratni komunalni doprinos pri gradnji ili legalizaciji."),
+     "(obično u ratama), te jednokratni komunalni doprinos pri gradnji ili legalizaciji.",
+     "landmark"),
     ("Naknada za vode",
      "Naknada za uređenje voda (NUV) i ostale državne vodne naknade, najčešće na zasebnim uplatnicama "
-     "u ratama, te jednokratni vodni doprinos pri gradnji."),
+     "u ratama, te jednokratni vodni doprinos pri gradnji.",
+     "waves"),
     ("Slobodno vrijeme",
      "Putovanja i odmor (smještaj, karte za put, ture), izleti, restorani, ručkovi i večere vani "
      "(uključujući pića uz obrok), dostava hrane, kino, kazalište, koncerti, muzeji, knjige, hobiji, "
-     "ulaznice za događanja."),
+     "ulaznice za događanja.",
+     "ticket"),
     ("Ostalo",
      "Pokloni i darovi, donacije, upravne pristojbe i takse, bankovne naknade i sve što ne pripada "
-     "nijednoj drugoj kategoriji."),
+     "nijednoj drugoj kategoriji.",
+     "package"),
 ]
-CATEGORY_NAMES = [name for name, _ in CATEGORIES]
-CATEGORY_DESCRIPTIONS = dict(CATEGORIES)
+# Zamjenska kategorija: uvijek postoji, uvijek zadnja i ne može se preimenovati
+# ni obrisati (dashboard, grafikon i "bez kategorije" se oslanjaju na nju).
+FALLBACK_CATEGORY = "Ostalo"
+
+# Manji skup za korisnika koji ne želi 19 kategorija: režije su spojene, a
+# kava, piće i duhan su raspoređeni prema mjestu kupnje.
+BASIC_CATEGORIES = [
+    ("Namirnice",
+     "Hrana i pića kupljena u trgovini, pekari, mesnici ili na tržnici, uključujući alkoholna pića, "
+     "cigarete i duhan.",
+     "apple"),
+    ("Dom i kućanstvo",
+     "Sredstva za čišćenje i pranje, higijena i kozmetika, toaletni papir, žarulje, baterije, "
+     "popravci, alat, namještaj, kućanski aparati, posuđe, vrt.",
+     "house"),
+    ("Zdravlje",
+     "Lijekovi iz ljekarne, liječnički pregledi, stomatolog, laboratorij, optika, medicinska pomagala.",
+     "pill"),
+    ("Odjeća i obuća",
+     "Odjeća, obuća, modni dodaci, popravak i kemijsko čišćenje odjeće i obuće.",
+     "shirt"),
+    ("Prijevoz",
+     "Gorivo, servis i dijelovi, registracija, osiguranje vozila, parking, cestarine, "
+     "javni prijevoz, taksi.",
+     "car"),
+    ("Režije",
+     "Struja, voda, plin, odvoz otpada, komunalna naknada, naknada za vode, internet, "
+     "telefon, TV i pretplate.",
+     "bolt"),
+    ("Slobodno vrijeme",
+     "Kafići i restorani, dostava hrane, putovanja, izleti, kino, koncerti, knjige, hobiji, sport.",
+     "ticket"),
+    ("Ostalo",
+     "Pokloni, donacije, pristojbe, bankovne naknade i sve što ne pripada nijednoj drugoj kategoriji.",
+     "package"),
+]
+
+# Polazišta u čarobnjaku: ključ -> (naslov, opis, kategorije).
+CATEGORY_PRESETS = {
+    "preporuceno": ("Preporučeni skup", "19 detaljnih kategorija, režije razdvojene po vrsti.",
+                    DEFAULT_CATEGORIES),
+    "osnovno": ("Osnovni skup", "8 širih kategorija, režije u jednoj.", BASIC_CATEGORIES),
+    "prazno": ("Od nule", "Samo Ostalo; sve ostale kategorije dodaješ sam.",
+               [c for c in DEFAULT_CATEGORIES if c[0] == FALLBACK_CATEGORY]),
+}
+
+# Aktivne kategorije. Puni ih set_active_categories() (iz baze u init_db(),
+# do tada preporučeni skup). Mijenjaju se NA MJESTU, jer Jinja globali i
+# ostatak koda drže reference na ove iste objekte.
+CATEGORIES: List[tuple] = []          # (naziv, opis)
+CATEGORY_NAMES: List[str] = []
+CATEGORY_DESCRIPTIONS: Dict[str, str] = {}
+CATEGORY_ICON_KEYS: Dict[str, str] = {}  # naziv -> ključ iz CATEGORY_ICON_LIBRARY
+CATEGORY_ICONS: Dict[str, str] = {}      # naziv -> unutarnji SVG
+CATEGORY_ICON_SVG: Dict[str, str] = {}   # naziv -> cijeli <svg> (za JS na računu)
 
 # Stari naziv -> novi naziv (preimenovanje kategorija 2026-10). Koristi se za
 # migraciju postojećih stavki u bazi i za normalizaciju odgovora modela.
@@ -167,33 +240,61 @@ LEGACY_CATEGORY_RENAMES = {
 
 def normalize_category(category: Optional[str]) -> Optional[str]:
     """Stari naziv kategorije prevodi u novi; ostalo vraća nepromijenjeno."""
-    if category is None:
-        return None
-    return LEGACY_CATEGORY_RENAMES.get(category, category)
+    if category is None or category in CATEGORY_DESCRIPTIONS:
+        return category
+    new_name = LEGACY_CATEGORY_RENAMES.get(category)
+    return new_name if new_name in CATEGORY_DESCRIPTIONS else category
 
 
-_GEMINI_CATEGORY_ENUM = " | ".join(CATEGORY_NAMES)
-
-_GEMINI_CATEGORY_RULES = (
-    "PRAVILA ZA KATEGORIJU:\n"
-    "- \"category\" mora biti TOČNO jedan od ovih naziva, doslovno kako je napisan (s razmacima i velikim početnim slovom).\n"
-    "- Kategoriju biraj prema opisu ispod, za SVAKU stavku zasebno: jedan račun može imati stavke u više kategorija "
-    "(npr. trgovina: kruh u Namirnice, deterdžent u Dom i kućanstvo, pivo u Kava, piće i duhan).\n"
-    "- Na računu kafića ili restorana: kava i piće bez obroka idu u Kava, piće i duhan; jelo i pića uz obrok u Slobodno vrijeme.\n"
-    "- Ako nijedna kategorija ne odgovara, koristi Ostalo.\n"
-    "Kategorije:\n"
-    + "\n".join(f"- {name}: {description}" for name, description in CATEGORIES)
+# Primjeri u pravilima spominju konkretne kategorije, pa ulaze u prompt samo
+# kad su sve spomenute kategorije aktivne (s preporučenim skupom prompt je isti
+# kao prije čarobnjaka).
+_GEMINI_CATEGORY_EXAMPLE_RULES = [
+    (("Namirnice", "Dom i kućanstvo", "Kava, piće i duhan"),
+     "- Kategoriju biraj prema opisu ispod, za SVAKU stavku zasebno: jedan račun može imati stavke u više kategorija "
+     "(npr. trgovina: kruh u Namirnice, deterdžent u Dom i kućanstvo, pivo u Kava, piće i duhan)."),
+    (("Kava, piće i duhan", "Slobodno vrijeme"),
+     "- Na računu kafića ili restorana: kava i piće bez obroka idu u Kava, piće i duhan; jelo i pića uz obrok u Slobodno vrijeme."),
+]
+_GEMINI_CATEGORY_GENERIC_RULE = (
+    "- Kategoriju biraj prema opisu ispod, za SVAKU stavku zasebno: jedan račun može imati stavke u više kategorija."
 )
 
 
-GEMINI_VISION_PROMPT = """
+def _gemini_category_enum() -> str:
+    return " | ".join(CATEGORY_NAMES)
+
+
+def _gemini_category_rules() -> str:
+    """Pravila i popis aktivnih kategorija za prompt (bez vitičastih zagrada)."""
+    active = set(CATEGORY_NAMES)
+    rules = [
+        "PRAVILA ZA KATEGORIJU:",
+        "- \"category\" mora biti TOČNO jedan od ovih naziva, doslovno kako je napisan (s razmacima i velikim početnim slovom).",
+    ]
+    examples = [text for needed, text in _GEMINI_CATEGORY_EXAMPLE_RULES if active.issuperset(needed)]
+    if not examples or not examples[0].startswith("- Kategoriju biraj"):
+        rules.append(_GEMINI_CATEGORY_GENERIC_RULE)
+    rules.extend(examples)
+    rules.append(f"- Ako nijedna kategorija ne odgovara, koristi {FALLBACK_CATEGORY}.")
+    rules.append("Kategorije:")
+    rules.extend(
+        f"- {name}: {description}" if description else f"- {name}"
+        for name, description in CATEGORIES
+    )
+    return "\n".join(rules)
+
+
+def gemini_vision_prompt() -> str:
+    """Prompt za jednu sliku, s trenutno aktivnim kategorijama."""
+    return """
 Pročitaj račun sa slike i vrati isključivo valjani JSON bez markdowna.
 JSON shema:
 {
   "items": [
     {
       "description": string,
-      "category": \"""" + _GEMINI_CATEGORY_ENUM + """\" | null,
+      "category": \"""" + _gemini_category_enum() + """\" | null,
       "quantity": number | null,
       "unit_price": number | null,
       "total_price": number | null
@@ -208,10 +309,17 @@ Pravila:
 - decimalne zareze pretvori u točku
 - nepoznate vrijednosti postavi na null
 
-""".lstrip() + _GEMINI_DATE_RULES + "\n\n" + _GEMINI_CATEGORY_RULES
+""".lstrip() + _GEMINI_DATE_RULES + "\n\n" + _gemini_category_rules()
 
 
-GEMINI_VISION_BATCH_PROMPT_TEMPLATE = """
+def gemini_batch_prompt(n: int) -> str:
+    """Prompt za n slika u jednom zahtjevu, s trenutno aktivnim kategorijama."""
+    return _GEMINI_VISION_BATCH_PROMPT_TEMPLATE.replace(
+        "__CATEGORY_ENUM__", _gemini_category_enum()
+    ).format(n=n, date_rules=_GEMINI_DATE_RULES, category_rules=_gemini_category_rules())
+
+
+_GEMINI_VISION_BATCH_PROMPT_TEMPLATE = """
 Dobit ćeš {n} slika računa, tim redoslijedom kojim su poslane (prva slika = index 0, druga = index 1, itd).
 Za SVAKU sliku vrati zaseban objekt u polju "receipts", s poljem "index" koje odgovara redoslijedu slike.
 Ako neku sliku ne možeš pročitati, svejedno vrati objekt za taj index s praznim "items": [] i "unreadable": true.
@@ -224,7 +332,7 @@ Vrati isključivo valjani JSON bez markdowna, ove strukture:
       "items": [
         {{
           "description": string,
-          "category": \"""" + _GEMINI_CATEGORY_ENUM + """\" | null,
+          "category": "__CATEGORY_ENUM__" | null,
           "quantity": number | null,
           "unit_price": number | null,
           "total_price": number | null
@@ -344,20 +452,136 @@ def init_db(db_path: str) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_receipt_items_category ON receipt_items(category)"
         )
+        # Kategorije koje je korisnik postavio u čarobnjaku. Prazna tablica =
+        # čarobnjak još nije završen (web sučelje tada prvo otvara /setup/categories).
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS categories (
+                name TEXT PRIMARY KEY,
+                position INTEGER NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                icon TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
         conn.commit()
 
         _migrate_legacy_data_json(conn)
+        _seed_categories_for_existing_data(conn)
+        _activate_categories(conn)
         _migrate_category_names(conn)
         _repair_manual_placeholders(conn)
     finally:
         conn.close()
 
 
+def _seed_categories_for_existing_data(conn: sqlite3.Connection) -> None:
+    """Baza koja već ima stavke, a nema tablicu kategorija popunjenu, nastala je
+    prije čarobnjaka: dobiva preporučeni skup (isti kao dotad u kodu), pa
+    postojeći korisnik ne vidi čarobnjak. Nova, prazna baza ostaje bez
+    kategorija i web sučelje otvara čarobnjak."""
+    if conn.execute("SELECT 1 FROM categories LIMIT 1").fetchone():
+        return
+    if not conn.execute("SELECT 1 FROM receipt_items LIMIT 1").fetchone():
+        return
+    _write_category_rows(conn, DEFAULT_CATEGORIES)
+    conn.commit()
+    log_progress("Kategorije: postojeća baza dobila je preporučeni skup kategorija.")
+
+
+def _write_category_rows(conn: sqlite3.Connection, rows: List[tuple]) -> None:
+    conn.execute("DELETE FROM categories")
+    conn.executemany(
+        "INSERT INTO categories (name, position, description, icon) VALUES (?, ?, ?, ?)",
+        [(name, position, description, icon) for position, (name, description, icon) in enumerate(rows)],
+    )
+
+
+def _read_category_rows(conn: sqlite3.Connection) -> List[tuple]:
+    return [
+        (row["name"], row["description"], row["icon"])
+        for row in conn.execute("SELECT name, description, icon FROM categories ORDER BY position, name")
+    ]
+
+
+def _activate_categories(conn: sqlite3.Connection) -> None:
+    """Učitaj kategorije iz baze u aktivne (prompt, dashboard, obrasci).
+    Bez spremljenih kategorija (čarobnjak nije završen, npr. CLI na novoj bazi)
+    vrijedi preporučeni skup, ali se ne zapisuje u bazu."""
+    rows = _read_category_rows(conn)
+    set_active_categories(rows or DEFAULT_CATEGORIES)
+
+
+def categories_configured(db_path: str) -> bool:
+    conn = get_db_connection(db_path)
+    try:
+        return conn.execute("SELECT 1 FROM categories LIMIT 1").fetchone() is not None
+    finally:
+        conn.close()
+
+
+def category_item_counts(db_path: str) -> Dict[str, int]:
+    """Broj stavki po nazivu kategorije (za upozorenja u čarobnjaku)."""
+    conn = get_db_connection(db_path)
+    try:
+        return {
+            row["category"]: row["n"]
+            for row in conn.execute(
+                "SELECT category, COUNT(*) AS n FROM receipt_items "
+                "WHERE category IS NOT NULL GROUP BY category"
+            )
+        }
+    finally:
+        conn.close()
+
+
+def save_categories(db_path: str, rows: List[tuple], renames: Dict[str, str], removed: List[str]) -> int:
+    """Spremi kategorije iz čarobnjaka i prepiši postojeće stavke, sve u jednoj
+    transakciji. renames: stari naziv -> novi; removed: obrisane kategorije,
+    njihove stavke prelaze u FALLBACK_CATEGORY. Vraća broj promijenjenih stavki.
+
+    Preimenovanja idu preko privremenih naziva, pa zamjena (A -> B, B -> A) i
+    preimenovanje u naziv upravo obrisane kategorije rade ispravno."""
+    conn = get_db_connection(db_path)
+    changed = 0
+    try:
+        for name in removed:
+            changed += conn.execute(
+                "UPDATE receipt_items SET category = ? WHERE category = ?",
+                (FALLBACK_CATEGORY, name),
+            ).rowcount
+        temp_names = {}
+        for old_name in renames:
+            temp_names[old_name] = f"\x00rename:{uuid4().hex}"
+            changed += conn.execute(
+                "UPDATE receipt_items SET category = ? WHERE category = ?",
+                (temp_names[old_name], old_name),
+            ).rowcount
+        for old_name, new_name in renames.items():
+            conn.execute(
+                "UPDATE receipt_items SET category = ? WHERE category = ?",
+                (new_name, temp_names[old_name]),
+            )
+        _write_category_rows(conn, rows)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    set_active_categories(rows)
+    return changed
+
+
 def _migrate_category_names(conn: sqlite3.Connection) -> None:
     """Preimenuje stare nazive kategorija u receipt_items prema
-    LEGACY_CATEGORY_RENAMES. Idempotentno: kad starih naziva nema, ništa ne mijenja."""
+    LEGACY_CATEGORY_RENAMES. Idempotentno: kad starih naziva nema, ništa ne mijenja.
+    Preskače par kad je stari naziv opet aktivna kategorija (korisnik ga je sam
+    stvorio u čarobnjaku) ili novi naziv nije aktivan."""
     changed = 0
     for old_name, new_name in LEGACY_CATEGORY_RENAMES.items():
+        if old_name in CATEGORY_DESCRIPTIONS or new_name not in CATEGORY_DESCRIPTIONS:
+            continue
         cur = conn.execute(
             "UPDATE receipt_items SET category = ? WHERE category = ?",
             (new_name, old_name),
@@ -1396,7 +1620,7 @@ def call_gemini_vision_parser(image_path: str) -> dict:
         "contents": [
             {
                 "parts": [
-                    {"text": GEMINI_VISION_PROMPT},
+                    {"text": gemini_vision_prompt()},
                     _image_to_inline_part(image_path),
                 ]
             }
@@ -1429,9 +1653,7 @@ def call_gemini_vision_batch_parser(image_paths: List[str]) -> Dict[int, Optiona
     None, i pozivatelj je NIKAD ne smije spremiti kao uspješan rezultat.
     """
     n = len(image_paths)
-    batch_prompt = GEMINI_VISION_BATCH_PROMPT_TEMPLATE.format(
-        n=n, date_rules=_GEMINI_DATE_RULES, category_rules=_GEMINI_CATEGORY_RULES
-    )
+    batch_prompt = gemini_batch_prompt(n)
     parts = [{"text": batch_prompt}]
     parts.extend(_image_to_inline_part(p) for p in image_paths)
 
@@ -2284,9 +2506,7 @@ _ONEDRIVE_IMPORTABLE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".tif", 
 def create_app(db_path: str, default_lang: str) -> Flask:
     app = Flask(__name__)
     app.jinja_env.globals["category_icon"] = category_icon
-    app.jinja_env.globals["category_icon_map"] = {
-        name: str(category_icon(name)) for name in CATEGORY_ICONS
-    }
+    app.jinja_env.globals["category_icon_map"] = CATEGORY_ICON_SVG
     app.jinja_env.globals["category_label"] = category_label
     app.jinja_env.globals["client_resize_factor"] = CLIENT_RESIZE_FACTOR
     app.jinja_env.globals["client_resize_min_short_side"] = CLIENT_RESIZE_MIN_SHORT_SIDE
@@ -2302,6 +2522,92 @@ def create_app(db_path: str, default_lang: str) -> Flask:
         else "Linux putanja (<code>/mnt/c/...</code>) ili Windows putanja "
         "(<code>C:\\Users\\...</code>, pretvara se u <code>/mnt/c/...</code>)."
     )
+
+    # Prvo pokretanje: dok kategorije nisu postavljene, svaka stranica vodi u
+    # čarobnjak. Zastavica se drži u app.config da se baza ne pita na svaki zahtjev.
+    app.config["CATEGORIES_READY"] = categories_configured(db_path)
+    setup_open_endpoints = {
+        "static", "app_icon", "app_icon_ico", "pwa_icon", "web_manifest",
+        "service_worker", "category_wizard", "category_wizard_save",
+    }
+
+    @app.before_request
+    def require_category_setup():
+        if app.config["CATEGORIES_READY"] or request.endpoint in setup_open_endpoints:
+            return None
+        if categories_configured(db_path):  # npr. spremljeno iz drugog procesa
+            app.config["CATEGORIES_READY"] = True
+            return None
+        return redirect(url_for("category_wizard"))
+
+    @app.route("/setup/categories", methods=["GET"])
+    def category_wizard() -> str:
+        first_run = not categories_configured(db_path)
+        counts = category_item_counts(db_path)
+
+        def as_dicts(rows):
+            return [
+                {"name": name, "description": description, "icon": icon,
+                 "original": "" if first_run else name}
+                for name, description, icon in rows
+            ]
+
+        current = [
+            (name, CATEGORY_DESCRIPTIONS.get(name, ""), CATEGORY_ICON_KEYS.get(name, DEFAULT_CATEGORY_ICON))
+            for name in CATEGORY_NAMES
+        ]
+        wizard = {
+            "firstRun": first_run,
+            "fallback": FALLBACK_CATEGORY,
+            "defaultIcon": DEFAULT_CATEGORY_ICON,
+            "nameMax": CATEGORY_NAME_MAX,
+            "descriptionMax": CATEGORY_DESCRIPTION_MAX,
+            "countMax": CATEGORY_COUNT_MAX,
+            "presets": [
+                {"key": key, "title": title, "text": text, "categories": as_dicts(rows)}
+                for key, (title, text, rows) in CATEGORY_PRESETS.items()
+            ],
+            "current": as_dicts(current),
+            "counts": counts,
+            "icons": {
+                key: str(Markup(
+                    '<svg class="cat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+                    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+                ) + Markup(inner) + Markup("</svg>"))
+                for key, inner in CATEGORY_ICON_LIBRARY.items()
+            },
+        }
+        return render_template_string(
+            CATEGORY_WIZARD_TEMPLATE,
+            wizard=wizard,
+            first_run=first_run,
+            error_message=request.args.get("error"),
+        )
+
+    @app.route("/setup/categories", methods=["POST"])
+    def category_wizard_save():
+        first_run = not categories_configured(db_path)
+        current_names = [] if first_run else list(CATEGORY_NAMES)
+        rows, renames, removed, error = parse_category_wizard(
+            request.form.get("categories_json") or "", current_names
+        )
+        if error:
+            return redirect(url_for("category_wizard", error=error))
+        changed = save_categories(db_path, rows, renames, removed)
+        app.config["CATEGORIES_READY"] = True
+        log_progress(
+            f"Kategorije spremljene: {len(rows)} kategorija, {len(renames)} preimenovano, "
+            f"{len(removed)} obrisano, {changed} stavki prepisano."
+        )
+        _refresh_mobile_export(db_path)
+        if first_run:
+            return redirect(url_for(
+                "index", notice=f"Kategorije su spremljene ({len(rows)}). Možeš učitati prve račune."
+            ))
+        notice = f"Kategorije su spremljene ({len(rows)})."
+        if changed:
+            notice += f" Prepisano stavki na računima: {changed}."
+        return _settings_redirect(notice=notice)
 
     def _icon_response() -> Response:
         return Response(
@@ -3259,30 +3565,33 @@ _APP_ICON_PNG_B64 = (
 _APP_ICON_PNG = base64.b64decode(_APP_ICON_PNG_B64)
 
 # Ikone kategorija (unutarnji SVG elementi, viewBox 24x24, linijski stil).
-# Izvor: Lucide v0.460.0 (ISC licenca, https://lucide.dev), osim "Sport i
-# rekreacija" (tenisica) koja je nacrtana ručno u istom stilu jer je Lucide nema.
-# Ključevi su doslovni nazivi iz CATEGORIES.
-CATEGORY_ICONS = {
-    "Namirnice": '<path d="M12 20.94c1.5 0 2.75 1.06 4 1.06 3 0 6-8 6-12.22A4.91 4.91 0 0 0 17 5c-2.22 0-4 1.44-5 2-1-.56-2.78-2-5-2a4.9 4.9 0 0 0-5 4.78C2 14 5 22 8 22c1.25 0 2.5-1.06 4-1.06Z"/><path d="M10 2c1 .5 2 2 2 5"/>',
-    "Kava, piće i duhan": '<path d="M10 2v2"/><path d="M14 2v2"/><path d="M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/><path d="M6 2v2"/>',
-    "Dom i kućanstvo": '<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
-    "Ljubimci": '<circle cx="11" cy="4" r="2"/><circle cx="18" cy="8" r="2"/><circle cx="20" cy="16" r="2"/><path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z"/>',
-    "Zdravlje": '<path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/>',
-    "Odjeća i obuća": '<path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"/>',
-    "Djeca i obrazovanje": '<path d="M4 10a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M8 10h8"/><path d="M8 18h8"/><path d="M8 22v-6a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v6"/><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/>',
-    "Sport i rekreacija": '<path d="M3 7h3l2 3 3-1 2.5 2.5 5.5 1.5a3 3 0 0 1 2 2.8V18a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/><path d="M3 16h18"/><path d="m9.5 12.5 1.5-1.5"/><path d="m12.5 14 1.5-1.5"/>',
-    "Prijevoz": '<path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/>',
-    "Osiguranje": '<path d="M22 12a10.06 10.06 1 0 0-20 0Z"/><path d="M12 12v8a2 2 0 0 0 4 0"/><path d="M12 2v1"/>',
-    "Telekom i pretplate": '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
-    "Struja": '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
-    "Voda": '<path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/>',
-    "Plin": '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
-    "Odvoz otpada": '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
-    "Komunalna naknada": '<line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/>',
-    "Naknada za vode": '<path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/>',
-    "Slobodno vrijeme": '<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/>',
-    "Ostalo": '<path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.703 4.734a2 2 0 0 0 1.994 0L20.7 7"/><path d="m7.5 4.27 9 5.15"/>',
+# Izvor: Lucide v0.460.0 (ISC licenca, https://lucide.dev), osim "sneaker"
+# (tenisica) koja je nacrtana ručno u istom stilu jer je Lucide nema.
+# Ključevi su stabilne oznake ikona: kategorija u bazi sprema oznaku, a
+# čarobnjak nudi ovu biblioteku za izbor. Oznake se ne smiju preimenovati.
+CATEGORY_ICON_LIBRARY = {
+    "apple": '<path d="M12 20.94c1.5 0 2.75 1.06 4 1.06 3 0 6-8 6-12.22A4.91 4.91 0 0 0 17 5c-2.22 0-4 1.44-5 2-1-.56-2.78-2-5-2a4.9 4.9 0 0 0-5 4.78C2 14 5 22 8 22c1.25 0 2.5-1.06 4-1.06Z"/><path d="M10 2c1 .5 2 2 2 5"/>',
+    "coffee": '<path d="M10 2v2"/><path d="M14 2v2"/><path d="M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/><path d="M6 2v2"/>',
+    "house": '<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    "paw": '<circle cx="11" cy="4" r="2"/><circle cx="18" cy="8" r="2"/><circle cx="20" cy="16" r="2"/><path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z"/>',
+    "pill": '<path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/>',
+    "shirt": '<path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"/>',
+    "backpack": '<path d="M4 10a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M8 10h8"/><path d="M8 18h8"/><path d="M8 22v-6a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v6"/><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/>',
+    "sneaker": '<path d="M3 7h3l2 3 3-1 2.5 2.5 5.5 1.5a3 3 0 0 1 2 2.8V18a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/><path d="M3 16h18"/><path d="m9.5 12.5 1.5-1.5"/><path d="m12.5 14 1.5-1.5"/>',
+    "car": '<path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/>',
+    "umbrella": '<path d="M22 12a10.06 10.06 1 0 0-20 0Z"/><path d="M12 12v8a2 2 0 0 0 4 0"/><path d="M12 2v1"/>',
+    "phone": '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
+    "bolt": '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+    "droplet": '<path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/>',
+    "flame": '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+    "trash": '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
+    "landmark": '<line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/>',
+    "waves": '<path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/>',
+    "ticket": '<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/>',
+    "package": '<path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.703 4.734a2 2 0 0 0 1.994 0L20.7 7"/><path d="m7.5 4.27 9 5.15"/>',
+    "tag": '<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>',
 }
+DEFAULT_CATEGORY_ICON = "tag"
 
 
 def category_icon(category: Optional[str]) -> Markup:
@@ -3296,6 +3605,28 @@ def category_icon(category: Optional[str]) -> Markup:
         + inner
         + "</svg>"
     )
+
+
+def set_active_categories(rows: List[tuple]) -> None:
+    """Postavi aktivne kategorije iz (naziv, opis, ikona) redova. Mijenja
+    postojeće liste i rječnike na mjestu (Jinja globali drže iste objekte)."""
+    CATEGORIES[:] = [(name, description) for name, description, _ in rows]
+    CATEGORY_NAMES[:] = [name for name, _, _ in rows]
+    CATEGORY_DESCRIPTIONS.clear()
+    CATEGORY_DESCRIPTIONS.update(CATEGORIES)
+    CATEGORY_ICON_KEYS.clear()
+    CATEGORY_ICON_KEYS.update(
+        (name, icon if icon in CATEGORY_ICON_LIBRARY else DEFAULT_CATEGORY_ICON)
+        for name, _, icon in rows
+    )
+    CATEGORY_ICONS.clear()
+    CATEGORY_ICONS.update((name, CATEGORY_ICON_LIBRARY[key]) for name, key in CATEGORY_ICON_KEYS.items())
+    CATEGORY_ICON_SVG.clear()
+    CATEGORY_ICON_SVG.update((name, str(category_icon(name))) for name in CATEGORY_NAMES)
+
+
+# Dok init_db() ne učita kategorije iz baze, vrijedi preporučeni skup.
+set_active_categories(DEFAULT_CATEGORIES)
 
 
 def category_label(category: Optional[str]) -> Markup:
@@ -5925,6 +6256,21 @@ SETTINGS_TEMPLATE = (
       {% if error_message %}<div class="alert alert-error">{{ error_message }}</div>{% endif %}
       {% if notice_message %}<div class="alert alert-success">{{ notice_message }}</div>{% endif %}
 
+      <h1>Kategorije troškova</h1>
+      <div class="card settings-card">
+        <div class="card-header">
+          <h2>{{ category_names|length }} kategorija</h2>
+        </div>
+        <p class="small-text">
+          {% for name in category_names %}{{ category_icon(name) }}{{ name }}{% if not loop.last %} &middot; {% endif %}{% endfor %}
+        </p>
+        <p class="small-text">
+          Gemini svaku stavku računa svrstava u jednu od ovih kategorija prema njihovim opisima.
+          Preimenovanje kategorije prepisuje i sve postojeće stavke; stavke obrisane kategorije prelaze u Ostalo.
+        </p>
+        <a class="button button-primary" href="{{ url_for('category_wizard') }}">Uredi kategorije</a>
+      </div>
+
       <h1>Mjesto za izvoz izvještaja</h1>
       <p class="small-text">
         Gumb <strong>Izvoz</strong> na početnoj stranici i kraj svakog pregleda računa zapisuju
@@ -6113,6 +6459,439 @@ SETTINGS_TEMPLATE = (
         {% endif %}
       </div>
     </div>
+  </body>
+</html>
+"""
+)
+
+
+CATEGORY_WIZARD_TEMPLATE = (
+    """
+<!DOCTYPE html>
+<html lang="hr">
+  <head>
+    <meta charset="utf-8" />
+    <title>Kategorije &mdash; Billing me softly</title>"""
+    + FONT_LINKS
+    + ICON_LINKS
+    + MOBILE_HEAD
+    + """
+    <style>"""
+    + BASE_STYLE
+    + """
+      .cw-steps { display: flex; gap: 0.4rem; flex-wrap: wrap; margin: 1rem 0 0; padding: 0; list-style: none; }
+      .cw-steps li {
+        font-family: var(--font-display); font-size: 0.72rem; letter-spacing: 0.05em; text-transform: uppercase;
+        color: var(--ink-soft); padding: 0.25rem 0.6rem; border: 1px solid var(--border); border-radius: 2px;
+      }
+      .cw-steps li.is-current { color: var(--stamp); border-color: var(--stamp); }
+      .cw-step[hidden] { display: none; }
+      .cw-presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.8rem; margin-top: 1rem; }
+      .cw-preset { flex-direction: row; gap: 0.6rem; align-items: flex-start; cursor: pointer; margin: 0; }
+      .cw-preset.card { margin-top: 0; }
+      .cw-preset:has(input:checked) { border-left: 4px solid var(--stamp); }
+      .cw-preset strong { display: block; margin-bottom: 0.2rem; }
+      .cw-preset .cw-preset-icons { margin-top: 0.4rem; color: var(--ink-soft); line-height: 1.6; }
+      .cw-list { list-style: none; margin: 1rem 0 0; padding: 0; }
+      .cw-row { border: 1px solid var(--border); border-radius: 4px; background: var(--paper-card); padding: 0.7rem 0.8rem; }
+      .cw-row + .cw-row { margin-top: 0.6rem; }
+      .cw-row.is-fallback { border-style: dashed; }
+      .cw-row-main { display: flex; gap: 0.4rem; align-items: center; }
+      .cw-row-main .cw-name { flex: 1 1 auto; min-width: 0; font-weight: 600; }
+      .cw-row textarea {
+        display: block; width: 100%; box-sizing: border-box; margin-top: 0.5rem; resize: vertical;
+        border: 1px solid var(--border); border-radius: 2px; padding: 0.42rem 0.55rem;
+        font: inherit; font-size: 0.85rem; background: var(--paper-card); color: var(--ink);
+      }
+      .cw-tool {
+        min-width: 2.2rem; height: 2.2rem; padding: 0; border: 1px solid var(--border); border-radius: 2px;
+        background: transparent; color: var(--ink); cursor: pointer; font-size: 1rem; line-height: 1;
+        display: inline-flex; align-items: center; justify-content: center;
+      }
+      .cw-tool:hover:not(:disabled) { background: var(--ledger-stripe-hover); }
+      .cw-tool:disabled { opacity: 0.35; cursor: default; }
+      .cw-tool .cat-icon { margin: 0; width: 1.15rem; height: 1.15rem; }
+      .cw-icons { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.5rem; }
+      .cw-icons[hidden] { display: none; }
+      .cw-icons .cw-tool[aria-pressed="true"] { border-color: var(--stamp); color: var(--stamp); }
+      .cw-meta { margin: 0.35rem 0 0; }
+      .cw-nav { display: flex; gap: 0.6rem; justify-content: space-between; flex-wrap: wrap; margin-top: 1.2rem; }
+      .cw-review { list-style: none; padding: 0; margin: 0.6rem 0 0; }
+      .cw-review li { padding: 0.35rem 0; border-bottom: 1px dashed var(--border); }
+      .cw-review li .small-text { display: block; }
+      .cw-prompt { white-space: pre-wrap; font-size: 0.78rem; max-height: 22rem; overflow: auto;
+                   border: 1px solid var(--border); padding: 0.6rem; background: var(--paper-card); }
+      @media (max-width: 600px) {
+        .cw-row textarea, .cw-row-main .cw-name { font-size: 16px; }
+        .cw-tool { min-width: 44px; height: 44px; }
+        .cw-nav .button { flex: 1 1 auto; text-align: center; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="topbar">
+      <div class="topbar-brand">
+        <img class="topbar-logo" src="{{ url_for('app_icon') }}" alt="" width="46" height="46" />
+        <div>
+        {% if first_run %}
+          <span class="topbar-title">Billing me softly</span>
+          <div class="topbar-subtitle">Prvo pokretanje</div>
+        {% else %}
+          <a class="topbar-title topbar-home" href="{{ url_for('index') }}" title="Početna">Billing me softly</a>
+          <div class="topbar-subtitle">Kategorije</div>
+        {% endif %}
+        </div>
+      </div>
+      {% if not first_run %}
+      <div class="topbar-actions">
+        <a class="button button-onbar" href="{{ url_for('settings_page') }}">Natrag</a>
+      </div>
+      {% endif %}
+    </div>
+
+    <div class="page">
+      {% if error_message %}<div class="alert alert-error">{{ error_message }}</div>{% endif %}
+      <ol class="cw-steps" id="cw-steps"></ol>
+
+      {% if first_run %}
+      <section class="cw-step" data-step="preset">
+        <h1>Dobro došli! Postavimo kategorije troškova</h1>
+        <p class="small-text">
+          Gemini će svaku stavku s računa svrstati u jednu od tvojih kategorija, prema njihovim opisima.
+          Odaberi polazište; u sljedećem koraku sve možeš preimenovati, dodati, obrisati i presložiti.
+          Kategorije možeš kasnije mijenjati u Postavkama.
+        </p>
+        <div class="cw-presets" id="cw-presets"></div>
+        <div class="cw-nav">
+          <span></span>
+          <button class="button button-primary" type="button" data-go="edit">Dalje</button>
+        </div>
+      </section>
+      {% endif %}
+
+      <section class="cw-step" data-step="edit" hidden>
+        <h1>{{ 'Prilagodi kategorije' if first_run else 'Uredi kategorije' }}</h1>
+        <p class="small-text">
+          Naziv se prikazuje na računima i u izvještajima. Opis čita Gemini: što konkretnije napišeš
+          što spada u kategoriju (i što ne), to točnije razvrstava. Redoslijed je redoslijed na početnoj stranici.
+          <strong>Ostalo</strong> je uvijek zadnja kategorija i ne može se obrisati.
+        </p>
+        <ul class="cw-list" id="cw-list"></ul>
+        <div class="cw-nav">
+          <button class="button button-secondary" type="button" id="cw-add">+ Dodaj kategoriju</button>
+        </div>
+        <div class="alert alert-error" id="cw-edit-error" hidden></div>
+        <div class="cw-nav">
+          {% if first_run %}<button class="button button-secondary" type="button" data-go="preset">Natrag</button>{% else %}<span></span>{% endif %}
+          <button class="button button-primary" type="button" data-go="review">Dalje</button>
+        </div>
+      </section>
+
+      <section class="cw-step" data-step="review" hidden>
+        <h1>Pregled</h1>
+        <div class="card">
+          <div class="card-header"><h2 id="cw-review-title"></h2></div>
+          <ul class="cw-review" id="cw-review"></ul>
+        </div>
+        <div class="card" id="cw-changes-card" hidden>
+          <div class="card-header"><h2>Promjene na postojećim računima</h2></div>
+          <ul class="cw-review" id="cw-changes"></ul>
+        </div>
+        <details class="card">
+          <summary>Što točno dobiva Gemini</summary>
+          <pre class="cw-prompt" id="cw-prompt"></pre>
+        </details>
+        <form method="post" action="{{ url_for('category_wizard_save') }}" id="cw-form">
+          <input type="hidden" name="categories_json" id="cw-json" />
+          <div class="cw-nav">
+            <button class="button button-secondary" type="button" data-go="edit">Natrag</button>
+            <button class="button button-primary" type="submit">Spremi kategorije</button>
+          </div>
+        </form>
+      </section>
+    </div>
+
+    <script type="application/json" id="cw-data">{{ wizard|tojson }}</script>
+    {% raw %}
+    <script>
+    (function () {
+      const W = JSON.parse(document.getElementById('cw-data').textContent);
+      const FORBIDDEN = /[{}|"]/;
+      const steps = W.firstRun ? ['preset', 'edit', 'review'] : ['edit', 'review'];
+      const stepTitles = { preset: 'Polazište', edit: 'Uredi', review: 'Pregled' };
+      let rows = [];
+      let openIcons = -1;
+      let presetKey = W.presets[0].key;
+
+      const $ = (id) => document.getElementById(id);
+      const clean = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
+      const iconSvg = (key) => W.icons[key] || W.icons[W.defaultIcon];
+      const plural = (n) => n + (n % 10 === 1 && n % 100 !== 11 ? ' stavka' :
+        (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? ' stavke' : ' stavki'));
+      const isFallback = (row) => row.original === W.fallback || (!row.original && row.name === W.fallback);
+      const copy = (list) => list.map((c) => Object.assign({}, c));
+
+      function ensureFallbackLast() {
+        let fallback = rows.find(isFallback);
+        rows = rows.filter((row) => !isFallback(row));
+        if (!fallback) {
+          fallback = { name: W.fallback, description: 'Sve što ne pripada nijednoj drugoj kategoriji.',
+                       icon: 'package', original: W.firstRun ? '' : W.fallback };
+        }
+        fallback.name = W.fallback;
+        rows.push(fallback);
+      }
+
+      function showStep(name) {
+        document.querySelectorAll('.cw-step').forEach((el) => { el.hidden = el.dataset.step !== name; });
+        const list = $('cw-steps');
+        list.innerHTML = '';
+        steps.forEach((step, i) => {
+          const li = document.createElement('li');
+          li.textContent = (i + 1) + '. ' + stepTitles[step];
+          if (step === name) li.className = 'is-current';
+          list.appendChild(li);
+        });
+        window.scrollTo(0, 0);
+      }
+
+      // --- Korak 1: polazište ---
+      function renderPresets() {
+        const box = $('cw-presets');
+        if (!box) return;
+        W.presets.forEach((preset) => {
+          const label = document.createElement('label');
+          label.className = 'card cw-preset';
+          const radio = document.createElement('input');
+          radio.type = 'radio';
+          radio.name = 'preset';
+          radio.value = preset.key;
+          radio.checked = preset.key === presetKey;
+          radio.addEventListener('change', () => { presetKey = preset.key; });
+          const body = document.createElement('div');
+          const title = document.createElement('strong');
+          title.textContent = preset.title;
+          const text = document.createElement('span');
+          text.className = 'small-text';
+          text.textContent = preset.text;
+          const icons = document.createElement('div');
+          icons.className = 'cw-preset-icons small-text';
+          icons.innerHTML = preset.categories.map((c) => iconSvg(c.icon)).join(' ');
+          icons.title = preset.categories.map((c) => c.name).join(', ');
+          body.append(title, text, icons);
+          label.append(radio, body);
+          box.appendChild(label);
+        });
+      }
+
+      // --- Korak 2: uređivanje ---
+      function tool(label, text, onClick, disabled) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'cw-tool';
+        button.setAttribute('aria-label', label);
+        button.title = label;
+        if (text.startsWith('<svg')) button.innerHTML = text; else button.textContent = text;
+        button.disabled = !!disabled;
+        button.addEventListener('click', onClick);
+        return button;
+      }
+
+      function move(index, delta) {
+        const target = index + delta;
+        if (target < 0 || target >= rows.length - 1) return;
+        [rows[index], rows[target]] = [rows[target], rows[index]];
+        openIcons = -1;
+        renderList();
+        const buttons = $('cw-list').children[target].querySelectorAll('.cw-tool');
+        (buttons[delta < 0 ? 1 : 2] || buttons[0]).focus();
+      }
+
+      function renderList() {
+        const list = $('cw-list');
+        list.innerHTML = '';
+        rows.forEach((row, index) => {
+          const fallback = index === rows.length - 1;
+          const li = document.createElement('li');
+          li.className = 'cw-row' + (fallback ? ' is-fallback' : '');
+
+          const main = document.createElement('div');
+          main.className = 'cw-row-main';
+          main.appendChild(tool('Promijeni ikonu', iconSvg(row.icon), () => {
+            openIcons = openIcons === index ? -1 : index;
+            renderList();
+          }));
+          const name = document.createElement('input');
+          name.type = 'text';
+          name.className = 'cw-name';
+          name.value = row.name;
+          name.maxLength = W.nameMax;
+          name.placeholder = 'Naziv kategorije';
+          name.setAttribute('aria-label', 'Naziv kategorije');
+          name.readOnly = fallback;
+          name.addEventListener('input', () => { row.name = name.value; renderMeta(li, row); });
+          main.appendChild(name);
+          if (!fallback) {
+            main.appendChild(tool('Pomakni gore', '\\u2191', () => move(index, -1), index === 0));
+            main.appendChild(tool('Pomakni dolje', '\\u2193', () => move(index, 1), index >= rows.length - 2));
+            main.appendChild(tool('Obriši', '\\u2715', () => {
+              rows.splice(index, 1);
+              openIcons = -1;
+              renderList();
+            }));
+          }
+          li.appendChild(main);
+
+          const icons = document.createElement('div');
+          icons.className = 'cw-icons';
+          icons.hidden = openIcons !== index;
+          if (!icons.hidden) {
+            Object.keys(W.icons).forEach((key) => {
+              const button = tool('Ikona ' + key, W.icons[key], () => {
+                row.icon = key;
+                openIcons = -1;
+                renderList();
+              });
+              button.setAttribute('aria-pressed', String(key === row.icon));
+              icons.appendChild(button);
+            });
+          }
+          li.appendChild(icons);
+
+          const description = document.createElement('textarea');
+          description.rows = 2;
+          description.maxLength = W.descriptionMax;
+          description.value = row.description;
+          description.placeholder = 'Što spada u ovu kategoriju? Npr. trgovine, vrste proizvoda, usluge.';
+          description.setAttribute('aria-label', 'Opis kategorije ' + row.name);
+          description.addEventListener('input', () => { row.description = description.value; });
+          li.appendChild(description);
+
+          const meta = document.createElement('p');
+          meta.className = 'cw-meta small-text';
+          li.appendChild(meta);
+          renderMeta(li, row);
+          list.appendChild(li);
+        });
+        $('cw-add').disabled = rows.length >= W.countMax;
+      }
+
+      function renderMeta(li, row) {
+        const meta = li.querySelector('.cw-meta');
+        const parts = [];
+        const count = row.original ? (W.counts[row.original] || 0) : 0;
+        if (count) parts.push(plural(count));
+        if (row.original && clean(row.name) !== row.original) parts.push('bilo: ' + row.original);
+        meta.textContent = parts.join(' \\u00b7 ');
+        meta.hidden = !parts.length;
+      }
+
+      function validate() {
+        const seen = new Set();
+        for (const row of rows) {
+          const name = clean(row.name);
+          if (!name) return 'Svaka kategorija mora imati naziv.';
+          if (FORBIDDEN.test(name)) return 'Naziv "' + name + '" ne smije sadržavati znakove { } | ".';
+          if (/[{}]/.test(row.description)) return 'Opis kategorije "' + name + '" ne smije sadržavati { }.';
+          const key = name.toLocaleLowerCase('hr');
+          if (seen.has(key)) return 'Kategorija "' + name + '" se ponavlja.';
+          seen.add(key);
+        }
+        if (rows.length < 2) return 'Dodaj barem jednu kategoriju osim ' + W.fallback + '.';
+        return '';
+      }
+
+      // --- Korak 3: pregled ---
+      function payload() {
+        return rows.map((row) => ({
+          name: clean(row.name), description: clean(row.description), icon: row.icon, original: row.original,
+        }));
+      }
+
+      function renderReview() {
+        const data = payload();
+        $('cw-review-title').textContent = data.length + ' kategorija';
+        const list = $('cw-review');
+        list.innerHTML = '';
+        data.forEach((row) => {
+          const li = document.createElement('li');
+          li.innerHTML = iconSvg(row.icon);
+          li.append(row.name);
+          const description = document.createElement('span');
+          description.className = 'small-text';
+          description.textContent = row.description || '(bez opisa \\u2014 Gemini se ravna samo po nazivu)';
+          li.appendChild(description);
+          list.appendChild(li);
+        });
+
+        const changes = [];
+        const names = new Set(data.map((row) => row.name));
+        const kept = new Set(data.map((row) => row.original || (W.firstRun ? '' : row.name)).filter(Boolean));
+        data.forEach((row) => {
+          if (row.original && row.original !== row.name) {
+            changes.push('Preimenovano: ' + row.original + ' \\u2192 ' + row.name +
+              ' (' + plural(W.counts[row.original] || 0) + ')');
+          }
+        });
+        if (!W.firstRun) {
+          W.current.forEach((c) => {
+            if (!kept.has(c.name) && !names.has(c.name)) {
+              changes.push('Obrisano: ' + c.name + ' \\u2014 ' + plural(W.counts[c.name] || 0) + ' prelazi u ' + W.fallback);
+            }
+          });
+        }
+        const changeList = $('cw-changes');
+        changeList.innerHTML = '';
+        changes.forEach((text) => {
+          const li = document.createElement('li');
+          li.textContent = text;
+          changeList.appendChild(li);
+        });
+        $('cw-changes-card').hidden = !changes.length;
+
+        $('cw-prompt').textContent = 'Kategorije:\\n' + data.map((row) =>
+          '- ' + row.name + (row.description ? ': ' + row.description : '')).join('\\n');
+        $('cw-json').value = JSON.stringify(data);
+      }
+
+      document.querySelectorAll('[data-go]').forEach((button) => {
+        button.addEventListener('click', () => {
+          const target = button.dataset.go;
+          if (target === 'edit' && button.closest('[data-step="preset"]')) {
+            rows = copy(W.presets.find((p) => p.key === presetKey).categories);
+            ensureFallbackLast();
+            openIcons = -1;
+            renderList();
+          }
+          if (target === 'review') {
+            const error = validate();
+            $('cw-edit-error').textContent = error;
+            $('cw-edit-error').hidden = !error;
+            if (error) return;
+            renderReview();
+          }
+          showStep(target);
+        });
+      });
+
+      $('cw-add').addEventListener('click', () => {
+        rows.splice(rows.length - 1, 0, { name: '', description: '', icon: W.defaultIcon, original: '' });
+        openIcons = -1;
+        renderList();
+        const inputs = $('cw-list').querySelectorAll('.cw-name');
+        inputs[inputs.length - 2].focus();
+      });
+
+      renderPresets();
+      if (!W.firstRun) {
+        rows = copy(W.current);
+        ensureFallbackLast();
+        renderList();
+      }
+      showStep(steps[0]);
+    })();
+    </script>
+    {% endraw %}
   </body>
 </html>
 """
@@ -6954,6 +7733,90 @@ def _clean_export_filename(raw: Optional[str]) -> tuple[str, Optional[str]]:
     if len(name) > 100:
         return "", "Naziv izvještaja je predug (najviše 100 znakova)."
     return name, None
+
+
+CATEGORY_NAME_MAX = 40
+CATEGORY_DESCRIPTION_MAX = 400
+CATEGORY_COUNT_MAX = 40
+# { } lome str.format() batch prompta; | i " lome popis naziva u JSON shemi prompta.
+_CATEGORY_FORBIDDEN_CHARS = set('{}|"')
+
+
+def parse_category_wizard(raw: str, current_names: List[str]):
+    """Provjeri popis kategorija iz čarobnjaka (JSON polje categories_json).
+
+    Svaki red: {"name", "description", "icon", "original"}; "original" je naziv
+    postojeće kategorije iz koje je red nastao ("" za novu). Vraća
+    (rows, renames, removed, error): rows su (naziv, opis, ikona) s
+    FALLBACK_CATEGORY uvijek na kraju; renames stari -> novi; removed su
+    postojeće kategorije koje više nisu na popisu."""
+    try:
+        data = json.loads(raw or "")
+    except ValueError:
+        return None, None, None, "Popis kategorija nije ispravan. Osvježi stranicu i pokušaj ponovno."
+    if not isinstance(data, list) or not all(isinstance(entry, dict) for entry in data):
+        return None, None, None, "Popis kategorija nije ispravan. Osvježi stranicu i pokušaj ponovno."
+
+    current = set(current_names)
+    rows: List[tuple] = []
+    seen: Dict[str, str] = {}
+    claimed: set = set()
+    renames: Dict[str, str] = {}
+    fallback_description = CATEGORY_PRESETS["prazno"][2][0][1]
+    fallback_icon = CATEGORY_PRESETS["prazno"][2][0][2]
+
+    entries = []
+    for entry in data:
+        name = " ".join(str(entry.get("name") or "").split())
+        description = " ".join(str(entry.get("description") or "").split())
+        icon = str(entry.get("icon") or "")
+        original = str(entry.get("original") or "")
+        entries.append((name, description, icon, original))
+    # Nova kategorija s nazivom postojeće (obrisana pa ponovno dodana) zadržava
+    # njezine stavke, ako taj naziv ne preuzima neki drugi red.
+    explicit = {original for _, _, _, original in entries if original}
+    entries = [
+        (name, description, icon, name if not original and name in current and name not in explicit else original)
+        for name, description, icon, original in entries
+    ]
+
+    for name, description, icon, original in entries:
+        if name == FALLBACK_CATEGORY or original == FALLBACK_CATEGORY:
+            fallback_description = description or fallback_description
+            fallback_icon = icon or fallback_icon
+            claimed.add(FALLBACK_CATEGORY)
+            continue
+        if not name:
+            return None, None, None, "Svaka kategorija mora imati naziv."
+        if len(name) > CATEGORY_NAME_MAX:
+            return None, None, None, f"Naziv \"{name}\" je predug (najviše {CATEGORY_NAME_MAX} znakova)."
+        if _CATEGORY_FORBIDDEN_CHARS & set(name) or "{" in description or "}" in description:
+            return None, None, None, f"Kategorija \"{name}\": naziv ne smije sadržavati {{ }} | \", a opis {{ }}."
+        if len(description) > CATEGORY_DESCRIPTION_MAX:
+            return None, None, None, f"Opis kategorije \"{name}\" je predug (najviše {CATEGORY_DESCRIPTION_MAX} znakova)."
+        key = name.casefold()
+        if key in seen or key == FALLBACK_CATEGORY.casefold():
+            return None, None, None, f"Kategorija \"{name}\" se ponavlja."
+        seen[key] = name
+        if original:
+            if original not in current or original in claimed:
+                return None, None, None, "Popis kategorija je zastario. Osvježi stranicu i pokušaj ponovno."
+            claimed.add(original)
+            if original != name:
+                renames[original] = name
+        rows.append((name, description, icon if icon in CATEGORY_ICON_LIBRARY else DEFAULT_CATEGORY_ICON))
+
+    if not rows:
+        return None, None, None, f"Dodaj barem jednu kategoriju osim {FALLBACK_CATEGORY}."
+    if len(rows) + 1 > CATEGORY_COUNT_MAX:
+        return None, None, None, f"Najviše {CATEGORY_COUNT_MAX} kategorija."
+    rows.append((
+        FALLBACK_CATEGORY,
+        fallback_description,
+        fallback_icon if fallback_icon in CATEGORY_ICON_LIBRARY else DEFAULT_CATEGORY_ICON,
+    ))
+    removed = [name for name in current_names if name not in claimed and name != FALLBACK_CATEGORY]
+    return rows, renames, removed, None
 
 
 def load_export_settings() -> dict:
