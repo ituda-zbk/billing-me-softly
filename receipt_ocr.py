@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass, asdict
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlsplit
 from uuid import uuid4
 from io import BytesIO
 from PIL import Image, ImageOps
@@ -1550,10 +1551,13 @@ def _post_gemini_generate_content(payload: dict) -> dict:
     se troši po zahtjevu, bez obzira nosi li taj zahtjev 1 ili N slika.
     """
     api_key = _gemini_api_key()
-    url = f"{GEMINI_ENDPOINT}/{GEMINI_MODEL}:generateContent?key={api_key}"
+    # Ključ ide u zaglavlje, ne u URL: requests ispisuje URL u porukama o mrežnim
+    # greškama, a te poruke idu u log i na stranicu napretka učitavanja.
+    url = f"{GEMINI_ENDPOINT}/{GEMINI_MODEL}:generateContent"
+    headers = {"x-goog-api-key": api_key}
     for attempt in range(GEMINI_MAX_429_RETRIES + 1):
         _reserve_gemini_request_slot()
-        resp = _gemini_session().post(url, json=payload, timeout=(10, 90))
+        resp = _gemini_session().post(url, json=payload, headers=headers, timeout=(10, 90))
         if resp.status_code == 200:
             return resp.json()
         if resp.status_code != 429 or attempt >= GEMINI_MAX_429_RETRIES:
@@ -2514,6 +2518,25 @@ def render_review_page(
 _ONEDRIVE_IMPORTABLE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".tif", ".tiff"}
 
 
+def _is_cross_site_request() -> bool:
+    """Je li zahtjev poslala neka druga web stranica (CSRF)? Preglednici uz POST
+    šalju Origin; za GET Sec-Fetch-Site (i Referer kao zamjenu). Zahtjev bez tih
+    zaglavlja ne dolazi iz web stranice (npr. curl ili skripta), pa nije CSRF."""
+    own_host = request.host.lower()
+    origin = request.headers.get("Origin")
+    if origin is not None:
+        # "null" šalju sandboxirani okviri i lokalne datoteke: nikad naša stranica.
+        return origin == "null" or urlsplit(origin).netloc.lower() != own_host
+    site = request.headers.get("Sec-Fetch-Site")
+    if site:
+        # "none" = korisnik je sam otvorio adresu (upisana, oznaka, prečac).
+        return site not in ("same-origin", "none")
+    referer = request.headers.get("Referer")
+    if referer:
+        return urlsplit(referer).netloc.lower() != own_host
+    return False
+
+
 def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None) -> Flask:
     app = Flask(__name__)
     app.jinja_env.globals["category_icon"] = category_icon
@@ -2539,6 +2562,28 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
     # Adresa na kojoj server sluša (main(); None = nepoznato, npr. testovi):
     # 127.0.0.1 znači da drugi uređaji ne mogu pristupiti.
     app.config["BIND_HOST"] = bind_host
+
+    # Zaštita od zahtjeva s drugih web stranica (CSRF): aplikacija nema prijavu, pa
+    # bi bilo koja stranica otvorena u pregledniku inače mogla slati obrasce na
+    # http://localhost:5000/ (brisanje računa, postavke, kategorije). Svaki zahtjev
+    # koji mijenja podatke mora doći s iste adrese kao aplikacija. Rotacija slike
+    # mijenja datoteku i preko GET-a, pa se provjerava i ona.
+    state_changing_get_endpoints = {"rotate_image_action"}
+
+    @app.before_request
+    def reject_cross_site_requests():
+        if request.method in ("GET", "HEAD", "OPTIONS") and request.endpoint not in state_changing_get_endpoints:
+            return None
+        if _is_cross_site_request():
+            log_progress(
+                f"Odbijen zahtjev s druge stranice: {request.method} {request.path} "
+                f"(Origin={request.headers.get('Origin')!r}, Sec-Fetch-Site={request.headers.get('Sec-Fetch-Site')!r})"
+            )
+            return Response(
+                "Zahtjev je odbijen: poslan je s druge web stranice, a ne iz aplikacije.",
+                status=403, mimetype="text/plain; charset=utf-8",
+            )
+        return None
 
     # Prvo pokretanje: dok kategorije nisu postavljene, svaka stranica vodi u
     # čarobnjak. Zastavica se drži u app.config da se baza ne pita na svaki zahtjev.
@@ -6030,6 +6075,27 @@ DETAIL_TEMPLATE = (
               </tbody>
             </table>
 
+            <template id="item-row-template">
+              <tr>
+              <td class="c-desc"><input type="text" name="item-description" placeholder="Opis *" aria-label="Opis stavke" required /></td>
+              <td class="c-cat">
+                <span class="cat-select">
+                <span class="cat-select-icon cat-tip" tabindex="0" data-tip=""></span>
+                <select name="item-category" aria-label="Kategorija stavke" required>
+                  <option value="" selected>— kategorija * —</option>
+                  {% for option in category_names %}
+                    <option value="{{ option }}" title="{{ category_descriptions[option] }}">{{ option }}</option>
+                  {% endfor %}
+                </select>
+                </span>
+              </td>
+              <td class="c-qty" data-label="Količina"><input type="text" name="item-quantity" inputmode="decimal" /></td>
+              <td class="c-unit" data-label="Jed. cijena"><input type="text" name="item-unit-price" inputmode="decimal" /></td>
+              <td class="c-total" data-label="Ukupno *"><input type="text" name="item-total-price" inputmode="decimal" aria-label="Ukupna cijena stavke" required /></td>
+              <td class="c-del"><button type="button" class="button button-secondary" onclick="removeRow(this)">Obriši</button></td>
+              </tr>
+            </template>
+
             <div id="items-sum-wrapper">
               <span class="sum-badge" id="sum-badge" aria-live="polite"></span>
             </div>
@@ -6139,25 +6205,9 @@ DETAIL_TEMPLATE = (
 
         document.getElementById('add-item').addEventListener('click', function () {
           const tbody = document.getElementById('items-body');
-          const row = document.createElement('tr');
-          row.innerHTML = `
-            <td class="c-desc"><input type="text" name="item-description" placeholder="Opis *" aria-label="Opis stavke" required /></td>
-            <td class="c-cat">
-              <span class="cat-select">
-              <span class="cat-select-icon cat-tip" tabindex="0" data-tip=""></span>
-              <select name="item-category" aria-label="Kategorija stavke" required>
-                <option value="" selected>— kategorija * —</option>
-                {% for option in category_names %}
-                  <option value="{{ option }}" title="{{ category_descriptions[option] }}">{{ option }}</option>
-                {% endfor %}
-              </select>
-              </span>
-            </td>
-            <td class="c-qty" data-label="Količina"><input type="text" name="item-quantity" inputmode="decimal" /></td>
-            <td class="c-unit" data-label="Jed. cijena"><input type="text" name="item-unit-price" inputmode="decimal" /></td>
-            <td class="c-total" data-label="Ukupno *"><input type="text" name="item-total-price" inputmode="decimal" aria-label="Ukupna cijena stavke" required /></td>
-            <td class="c-del"><button type="button" class="button button-secondary" onclick="removeRow(this)">Obriši</button></td>
-          `;
+          // Redak se klonira iz <template id="item-row-template"> (HTML koji Jinja
+          // escapira), ne gradi iz JS stringa: nazivi kategorija su podaci korisnika.
+          const row = document.getElementById('item-row-template').content.firstElementChild.cloneNode(true);
           tbody.appendChild(row);
           const firstInput = row.querySelector('input[name="item-description"]');
           if (firstInput) firstInput.focus();
