@@ -49,7 +49,7 @@ Then start the app the same way every time:
 | **Linux** | run `./start.sh` |
 | any OS | `python start.py` (`python3` on Linux/macOS) |
 
-The first start sets everything up: a private Python environment in `.venv/` next to the app (your system Python is left alone), the dependencies from `requirements.txt`, the data folder `~/BillingMeSoftly`, and your API key, which it asks for once and stores in `~/BillingMeSoftly/.env`. Every start then runs the server in the background and opens http://localhost:5000 in your browser; if the app is already running, it just opens the browser.
+The first start sets everything up: a private Python environment in `.venv/` next to the app (your system Python is left alone), the dependencies from `requirements.txt`, the data folder `~/BillingMeSoftly`, and your API key, which it asks for once and stores in `~/BillingMeSoftly/.env`. Every start then runs the server in the background and opens the app in your browser at this computer's network address (for example `http://192.168.1.21:5000/`, the same address you can open on your phone) or, with no network, at `http://localhost:5000/`; if the app is already running, it just opens the browser.
 
 ```bash
 python start.py --stop        # stop the background server
