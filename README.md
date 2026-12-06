@@ -15,7 +15,7 @@
 ## Features
 
 - **OCR with Gemini Vision.** Extracts line items, quantities, prices, date, time and total from receipt photos (PNG, JPG, WebP, HEIC, TIFF) and assigns each item one of your expense categories. Receipts that print the same date in several formats (e.g. `14.09.26` in the fiscal part and `26/09/14` on the card-terminal slip) are resolved to a single correct date instead of confusing year and day.
-- **Batch upload.** Upload up to 100 photos at once or import them from a *network place*: a folder on disk (for example a synced OneDrive folder) or a OneDrive cloud folder read through Microsoft Graph, chosen on the **Postavke** (settings) page. Processing runs in the background with a live per-image progress page; images that fail OCR are not kept, and folder originals stay in place for a retry.
+- **Batch upload.** Upload up to 100 photos at once or import them from a *shared place*: a folder on disk (for example a synced OneDrive folder) or a OneDrive cloud folder read through Microsoft Graph, chosen on the **Postavke** (settings) page under *Zajedničko mjesto za uvoz*. Hovering the import button shows which folder it will read. Processing runs in the background with a live per-image progress page; images that fail OCR are not kept, and folder originals stay in place for a retry.
 - **Phone-friendly.** Responsive layout below 600 px with *Slikaj račun* (camera) and *Iz galerije* buttons, month cards instead of wide tables, and "Add to Home Screen" / PWA support (Android share target over HTTPS).
 - **Smaller uploads.** The browser shrinks photos to 50% of their width and height before sending (never below 750 px on the short side), after hashing the original so duplicate detection stays exact. Any failure falls back to sending the original.
 - **Free-tier friendly.** Up to 5 images go into a single Gemini request, because the free daily quota is counted per request, not per image. Requests are rate-limited and quota exhaustion is detected and reported.
@@ -23,7 +23,7 @@
 - **Duplicate detection.** Re-uploading (or re-importing from a OneDrive folder) the exact same photo is caught by content hash before it ever reaches Gemini — you're taken straight to the receipt that's already saved instead of burning API quota on it again.
 - **Your own categories.** A short wizard on first start sets up the expense categories (a recommended set of 19, a basic 8, or your own); they can be renamed, added, removed, reordered and re-described later, and saved receipts follow along.
 - **Manual entry.** Add a receipt without any image.
-- **Dashboard.** A monthly chart for the selected year that switches between the total, bars stacked by each month's top five categories, or a single category; a category-by-month table; filters (date range with a calendar, amount range, item search, warranty); and a drill-down to the individual items behind any cell. The receipt list previews the first five items of each receipt.
+- **Dashboard.** A year overview with summary cards (year total with the change against the same complete months of last year, monthly average, the current month, the biggest category); a monthly chart that switches between the total, bars stacked by each month's top five categories, or a single category, with the current month highlighted; each category's share of the year; a category-by-month table shaded as a heat map, with a year total and a 12-month trend line per category; filters (date range with a calendar, amount range, item search, warranty); and a drill-down to the individual items behind any cell. The receipt list previews the first five items of each receipt.
 - **Robust batches.** One empty or corrupt image no longer fails the other images in the same upload.
 - **One-click start.** `start.bat` / `start.command` / `start.sh` set everything up on first use, then start the server in the background and open the browser.
 - **Portable data.** Everything lives in `~/BillingMeSoftly/` (`receipts.db` plus `uploads/`). Copy that folder to another machine, even Windows to Linux, and image paths are repaired automatically on the next start.
@@ -94,7 +94,7 @@ Settings come from environment variables or from `~/BillingMeSoftly/.env` (real 
 | `GEMINI_API_KEY` | (required) | Google Gemini API key |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model used for OCR |
 | `BILLING_DATA_DIR` | `~/BillingMeSoftly` | Where `receipts.db` and `uploads/` are stored |
-| `ONEDRIVE_IMPORT_DIR` | *(empty)* | Default network place for the folder import, used until another one is saved on the **Postavke** page |
+| `ONEDRIVE_IMPORT_DIR` | *(empty)* | Default shared place for the folder import, used until another one is saved on the **Postavke** page (*Zajedničko mjesto za uvoz*) |
 | `MOBILE_EXPORT_DIR` | *(empty)* | Existing folder for `Racuni.html`, a self-contained HTML report of all receipts, readable on any device. Refreshed after each upload or folder import is reviewed and by the **Izvoz** button (empty = off). Used until a folder and report name are saved on the **Postavke** page |
 | `GEMINI_IMAGES_PER_REQUEST` | `5` | Images sent per Gemini request |
 | `GEMINI_REQUESTS_PER_MINUTE` | `2` | Client-side rate limit |

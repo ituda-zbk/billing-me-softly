@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, asdict
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -934,6 +934,86 @@ def build_year_chart(monthly_totals: List[float], category_summary: Dict[str, Li
         "other_color": YEAR_CHART_OTHER_COLOR,
         "other_name": FALLBACK_OTHER_CATEGORY,
         "top_n": YEAR_CHART_TOP_N,
+    }
+
+
+def format_money(value: float, year: Optional[int] = None) -> str:
+    """Iznos s točkom za tisućice i zarezom za decimale: 7.363,20 € (kn prije 2023.)."""
+    text = f"{value:,.2f}".replace(",", " ").replace(".", ",").replace(" ", ".")
+    return text + (" kn" if year is not None and year < 2023 else " €")
+
+
+def _sparkline_points(values: List[float], width: int = 84, height: int = 22) -> str:
+    """Točke za <polyline> malog grafikona trenda (12 mjeseci), skalirano na red."""
+    peak = max(values) or 1.0
+    step = width / (len(values) - 1)
+    return " ".join(
+        f"{i * step:.1f},{height - 2 - (v / peak) * (height - 4):.1f}" for i, v in enumerate(values)
+    )
+
+
+def build_dashboard_stats(
+    year: int,
+    monthly_totals: List[float],
+    category_summary: Dict[str, List[float]],
+    previous_totals: Optional[List[float]],
+    today: Optional[date] = None,
+) -> Optional[dict]:
+    """Brojke za kartice, udjele kategorija, trendove i toplinsku tablicu na
+    početnoj. Usporedba s prošlom godinom uzima samo završene mjesece tekuće
+    godine, da napola prošao mjesec ne iskrivi postotak."""
+    total = sum(monthly_totals)
+    if total <= 0:
+        return None
+    today = today or date.today()
+    months_with_data = [i for i, v in enumerate(monthly_totals) if v > 0]
+    is_current = year == today.year
+
+    # Usporedba s prošlom godinom
+    comparison = None
+    if previous_totals and sum(previous_totals) > 0:
+        months = range(today.month - 1) if is_current else range(12)
+        span = list(months)
+        if span:
+            this_part = sum(monthly_totals[i] for i in span)
+            prev_part = sum(previous_totals[i] for i in span)
+            if prev_part > 0:
+                label = (f"{MONTH_SHORT[span[0]].lower()}.–{MONTH_SHORT[span[-1]].lower()}."
+                         if is_current and len(span) < 12 else "cijela godina")
+                comparison = {"change": (this_part - prev_part) / prev_part * 100,
+                              "label": f"u odnosu na {year - 1} ({label})"}
+
+    # Treća kartica: tekući mjesec (tekuća godina) ili najskuplji mjesec
+    if is_current:
+        mi = today.month - 1
+        prev_value = monthly_totals[mi - 1] if mi > 0 else (previous_totals[11] if previous_totals else 0)
+        month_card = {"title": f"{MONTH_NAMES[mi]} {year}", "value": monthly_totals[mi],
+                      "note": f"prošli mjesec {format_money(prev_value, year)}", "partial": True}
+    else:
+        mi = max(range(12), key=lambda i: monthly_totals[i])
+        month_card = {"title": "Najskuplji mjesec", "value": monthly_totals[mi],
+                      "note": MONTH_NAMES[mi], "partial": False}
+
+    totals_by_cat = sorted(((sum(v), name) for name, v in category_summary.items() if sum(v) > 0), reverse=True)
+    shares = [{"name": name, "value": value, "share": value / total * 100} for value, name in totals_by_cat]
+    top_n = 7
+    if len(shares) > top_n + 1:
+        rest = shares[top_n:]
+        shares = shares[:top_n] + [{"name": None, "value": sum(r["value"] for r in rest),
+                                    "share": sum(r["share"] for r in rest), "count": len(rest)}]
+    cell_peak = max((v for values in category_summary.values() for v in values), default=0) or 1.0
+    return {
+        "total": total,
+        "comparison": comparison,
+        "average": total / len(months_with_data),
+        "months_with_data": len(months_with_data),
+        "month_card": month_card,
+        "top_category": shares[0] if shares and shares[0]["name"] else None,
+        "shares": shares,
+        "share_peak": max(s["value"] for s in shares),
+        "sparks": {name: _sparkline_points(values) for name, values in category_summary.items() if sum(values) > 0},
+        "heat": {name: [round(v / cell_peak, 3) for v in values] for name, values in category_summary.items()},
+        "current_month": (today.month - 1) if is_current else None,
     }
 
 
@@ -1995,7 +2075,7 @@ def _remove_unprocessed_uploads(
     """Slika ostaje u uploads/ samo ako je OCR uspio.
 
     Neuspjela slika (kvota, timeout, nečitljiva) se briše iz uploads/; izvornik
-    (mrežno mjesto / OneDrive) ostaje netaknut pa se može ponovno uvesti, a
+    (zajedničko mjesto / OneDrive) ostaje netaknut pa se može ponovno uvesti, a
     učitavanje s mobitela/PC-a treba ponoviti. Pazi na HEIC/TIFF -> .jpg
     konverziju u ensure_gemini_compatible_image(): briše se i ta varijanta."""
     kept = {os.path.abspath(entry.get("image_path") or "") for entry in processed_entries}
@@ -2043,9 +2123,9 @@ def _start_batch_or_redirect(
     return redirect(url_for("upload_batch_status", batch_id=batch_id))
 
 
-# --- Mrežno mjesto za uvoz ("Učitaj slike računa iz mrežnog mjesta"): postavke + OneDrive (Microsoft Graph) ---
+# --- Zajedničko mjesto za uvoz ("Učitaj slike računa iz zajedničkog mjesta"): postavke + OneDrive (Microsoft Graph) ---
 # Postavke se uređuju na /settings i vrijede za gumb "Učitaj slike računa iz
-# mrežnog mjesta" (/import_onedrive).
+# zajedničkog mjesta" (/import_onedrive).
 #   mode "local":    folder na disku (u WSL-u "C:\..." -> /mnt/c/..., na Windowsu obrnuto)
 #   mode "onedrive": mapa u OneDrive oblaku preko Microsoft Graph API-ja
 # Bez spremljenih postavki vrijedi ONEDRIVE_IMPORT_DIR iz .env (kao prije).
@@ -2406,7 +2486,7 @@ def batch_failure_message(batch_errors: List[str], image_count: int, stored_verb
         where = (
             "Slike nisu spremljene; ponovno ih učitaj"
             if stored_verb == "spremljeno"
-            else "Slike su ostale na mrežnom mjestu; ponovi uvoz"
+            else "Slike su ostale na zajedničkom mjestu; ponovi uvoz"
         )
         return (
             f"Iscrpljena dnevna Gemini kvota — {image_count} slika nije obrađeno. "
@@ -2771,10 +2851,29 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
         else:
             selected_year = datetime.now().year
         category_summary, monthly_totals = category_month_summary(db_path, selected_year)
+        previous_totals = None
+        if selected_year and (selected_year - 1) in available_years:
+            previous_totals = category_month_summary(db_path, selected_year - 1)[1]
+        dashboard = (
+            build_dashboard_stats(selected_year, monthly_totals, category_summary, previous_totals)
+            if selected_year else None
+        )
+
+        # Oblačić na gumbu za uvoz: odakle će se uvoziti (putanja ili OneDrive mapa).
+        network = load_network_settings()
+        if network["mode"] == "onedrive":
+            folder = network["onedrive"].get("folder_path")
+            import_source_hint = f"OneDrive: {folder}" if folder else "OneDrive mapa nije odabrana (Postavke)"
+        else:
+            local = to_local_path(network["local_path"] or ONEDRIVE_IMPORT_DIR or "")
+            import_source_hint = local or "Zajedničko mjesto nije postavljeno (Postavke)"
 
         return render_template_string(
             INDEX_TEMPLATE,
+            import_source_hint=import_source_hint,
             year_chart=build_year_chart(monthly_totals, category_summary),
+            dashboard=dashboard,
+            money=format_money,
             month_short=MONTH_SHORT,
             receipts=receipts,
             item_previews=fetch_item_previews(db_path, [row["id"] for row in receipts]),
@@ -2906,7 +3005,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
         )
 
     def _import_from_onedrive_cloud(network: dict):
-        """"Iz mrežnog mjesta" u OneDrive načinu: preuzmi slike iz odabrane mape u
+        """"Iz zajedničkog mjesta" u OneDrive načinu: preuzmi slike iz odabrane mape u
         oblaku u uploads/ i pokreni isti batch/review tok kao lokalni uvoz.
         source_path svake slike je "onedrive://<id>", pa spremanje ili odbacivanje
         računa briše izvornik u oblaku (_delete_onedrive_source)."""
@@ -2951,7 +3050,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
     @app.route("/import_onedrive", methods=["POST"])
     def import_onedrive() -> str:
         """
-        "Iz mrežnog mjesta": uvezi slike računa s mjesta podešenog u Postavkama
+        "Iz zajedničkog mjesta": uvezi slike računa s mjesta podešenog u Postavkama
         (lokalni folder ili OneDrive oblak) i pripremi ih za review, kao da su
         upload-ane kroz formu.
         """
@@ -2965,7 +3064,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
             return redirect(
                 url_for(
                     "index",
-                    error="Mrežno mjesto nije postavljeno. Postavi ga u Postavkama.",
+                    error="Zajedničko mjesto za uvoz nije postavljeno. Postavi ga u Postavkama.",
                 )
             )
 
@@ -2974,7 +3073,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
             return redirect(
                 url_for(
                     "index",
-                    error=f"Mrežno mjesto nije dostupno ili nije folder: {abs_source}",
+                    error=f"Zajedničko mjesto nije dostupno ili nije folder: {abs_source}",
                 )
             )
 
@@ -2992,7 +3091,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
             return redirect(
                 url_for(
                     "index",
-                    error=f"Na mrežnom mjestu nema slika računa: {abs_source}",
+                    error=f"Na zajedničkom mjestu nema slika računa: {abs_source}",
                 )
             )
 
@@ -3024,7 +3123,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
             upload_jobs, duplicate_notices, upload_lang, "kopirano"
         )
 
-    # --- Postavke mrežnog mjesta (/settings) ---
+    # --- Postavke zajedničkog mjesta (/settings) ---
     def _settings_redirect(notice: str = "", error: str = "", **extra):
         args = {key: value for key, value in (("notice", notice), ("error", error)) if value}
         args.update(extra)
@@ -3115,7 +3214,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
         network["local_path"] = path
         network["mode"] = "local"
         save_network_settings(network)
-        return _settings_redirect(notice=f"Mrežno mjesto: folder {path}")
+        return _settings_redirect(notice=f"Zajedničko mjesto za uvoz: folder {path}")
 
     @app.route("/settings/onedrive/client", methods=["POST"])
     def settings_save_onedrive_client():
@@ -3177,7 +3276,7 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
         network["onedrive"].update(folder_id=view["id"], folder_path=view["path"])
         network["mode"] = "onedrive"
         save_network_settings(network)
-        return _settings_redirect(notice=f"Mrežno mjesto: OneDrive mapa {view['path']}")
+        return _settings_redirect(notice=f"Zajedničko mjesto za uvoz: OneDrive mapa {view['path']}")
 
     @app.route("/settings/onedrive/disconnect", methods=["POST"])
     def settings_onedrive_disconnect():
@@ -4701,6 +4800,113 @@ BASE_STYLE = """
     table.table-cards td:empty { display: none; }
     table.table-cards td .button { width: 100%; margin-top: 0.3rem; }
   }
+
+  /* ===================================================================
+     Moderni sloj (prijedlog redizajna): iste boje (papir, tinta, pečat,
+     zelena knjiga), mekši oblici. Mono font ostaje samo za brojeve.
+     =================================================================== */
+  :root {
+    --radius: 12px;
+    --radius-sm: 8px;
+    --shadow: 0 1px 2px rgba(28, 38, 32, 0.05), 0 8px 24px rgba(28, 38, 32, 0.06);
+    --heat-rgb: 47, 107, 58;
+  }
+  body { font-size: 15px; line-height: 1.5; }
+  .page { max-width: 1480px; padding: 1.75rem clamp(1rem, 3vw, 2.5rem) 3.5rem; }
+
+  /* Zaglavlje: tamna traka i poderani rub ostaju; naslov i gumbi bez velikih slova */
+  .topbar { padding: 0.9rem clamp(1rem, 3vw, 2.5rem) 1.3rem; }
+  .topbar-barcode { display: none; }
+  .topbar-title { font-family: var(--font-body); font-weight: 600; font-size: 1.15rem; letter-spacing: 0; text-transform: none; }
+  .topbar-subtitle { font-family: var(--font-body); letter-spacing: 0; text-transform: none; opacity: 0.75; }
+
+  h1, h2, h3 { font-family: var(--font-body); letter-spacing: -0.01em; }
+  h1 { font-size: 1.6rem; text-transform: none; letter-spacing: -0.015em; }
+  h2 { font-size: 1.35rem; }
+  h3 { font-size: 1.05rem; }
+
+  a.button, button.button, label.button {
+    font-family: var(--font-body);
+    font-size: 0.9rem;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+    border-radius: var(--radius-sm);
+    border-width: 1px;
+    padding: 0.55rem 1rem;
+    gap: 0.45rem;
+  }
+  .btn-icon { width: 17px; height: 17px; flex: none; }
+  a.button.button-sm, button.button.button-sm { padding: 0.3rem 0.75rem; font-size: 0.82rem; min-height: 0; }
+  td a.button.button-secondary.button-sm { border: 1px solid var(--border); background: var(--paper-card); color: var(--ink); }
+  /* .button.x (0,2,0) jer osnovno pravilo "a.button, button.button" (0,1,1) inače
+     pregazi boju obruba pa sekundarni gumbi nisu imali vidljiv rub. */
+  .button.button-primary { background: var(--stamp); border-color: var(--stamp); color: #fff; box-shadow: 0 1px 2px rgba(140, 44, 34, 0.25); }
+  .button.button-primary:hover { background: var(--stamp-dark); border-color: var(--stamp-dark); color: #fff; }
+  .button.button-secondary { background: var(--paper-card); color: var(--ink); border-color: var(--border); }
+  .button.button-secondary:hover { background: var(--ledger-stripe); border-color: var(--ink-soft); }
+  .button.button-onbar { border-radius: var(--radius-sm); border-color: rgba(242, 244, 236, 0.28); color: var(--paper); background: transparent; }
+  .button.button-onbar:hover { background: rgba(242, 244, 236, 0.12); border-color: rgba(242, 244, 236, 0.6); }
+
+  /* Stavke računa: fiksne širine stupaca i polja preko cijele ćelije, da tablica
+     ne izlazi iz kartice na širini laptopa (mobitel ima vlastiti raspored). */
+  @media (min-width: 601px) {
+    #items-table { table-layout: fixed; }
+    #items-table th:nth-child(1) { width: 26%; }
+    #items-table th:nth-child(2) { width: 24%; }
+    #items-table th:nth-child(3) { width: 12%; }
+    #items-table th:nth-child(4) { width: 12%; }
+    #items-table th:nth-child(5) { width: 13%; }
+    #items-table th:nth-child(6) { width: 13%; }
+    #items-table input, #items-table select { width: 100%; min-width: 0; box-sizing: border-box; }
+    #items-table .cat-select { display: flex; align-items: center; gap: 0.3rem; }
+    #items-table .cat-select select { flex: 1 1 auto; }
+    #items-table td { padding: 0.45rem 0.4rem; }
+    #items-table td.c-del .button { width: 100%; padding-inline: 0.4rem; }
+  }
+  body #items-table td[data-label]::before { font-family: var(--font-body); font-size: 0.72rem; font-weight: 600; letter-spacing: 0; text-transform: none; }
+  /* Račun: slika malo uža, da tablica stavki ima mjesta */
+  @media (min-width: 901px) {
+    .detail-layout .detail-image-card { flex: 0 0 42%; max-width: 560px; }
+  }
+
+  label { font-family: var(--font-body); font-size: 0.82rem; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--ink-soft); }
+  input[type="text"], input[type="number"], input[type="file"], select, textarea {
+    border-radius: var(--radius-sm);
+    border-color: var(--border);
+    min-height: 40px;
+    padding: 0.45rem 0.7rem;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: none;
+    border-color: var(--stamp);
+    box-shadow: 0 0 0 3px rgba(178, 58, 46, 0.18);
+  }
+
+  .card, .panel-form { border: 1px solid rgba(201, 210, 194, 0.7); border-radius: var(--radius); box-shadow: var(--shadow); }
+  .card-header small { font-family: var(--font-body); letter-spacing: 0; text-transform: none; font-size: 0.82rem; }
+  .alert { border-radius: var(--radius-sm); text-transform: none; }
+
+  /* Tablice: svijetlo zaglavlje, zebra samo nagovještena, zaobljena kartica */
+  table { border-collapse: separate; border-spacing: 0; border: 1px solid rgba(201, 210, 194, 0.7); border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow); }
+  th {
+    background: var(--paper-card);
+    color: var(--ink-soft);
+    font-family: var(--font-body);
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+    border-bottom: 1px solid var(--border);
+  }
+  th, td { padding: 0.6rem 0.75rem; }
+  tbody tr:nth-child(even) td { background: rgba(230, 239, 223, 0.45); }
+  tbody tr:hover td { background: var(--ledger-stripe); }
+  tbody tr:last-child td, tbody tr:last-child th { border-bottom: 0; }
+  .warranty-pill { border-radius: 999px; padding: 0.1rem 0.55rem; font-family: var(--font-body); font-weight: 600; letter-spacing: 0; text-transform: none; font-size: 0.72rem; }
+  .warranty-no { opacity: 0.55; }
+
 """
 
 
@@ -5104,6 +5310,113 @@ INDEX_TEMPLATE = (
   }
   .sort-chips a.is-active { border-color: var(--ink); color: var(--ink); font-weight: 600; }
   .mobile-card-items { font-size: 0.82rem; color: var(--ink); margin-top: 0.3rem; }
+
+  /* --- Početna: zaglavlje godine, kartice s brojkama --- */
+  .import-actions { gap: 0.6rem; }
+  .dash-head { display: flex; align-items: center; gap: 0.9rem; margin: 2rem 0 0.9rem; flex-wrap: wrap; }
+  .dash-head h2 { margin: 0; font-size: 1.6rem; letter-spacing: -0.02em; }
+  .year-switch { margin: 0; }
+  .year-single { font-family: var(--font-display); font-weight: 600; font-size: 1.1rem; color: var(--ink-soft); }
+  .year-switch select { min-height: 36px; font-weight: 600; background: var(--paper-card); }
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.9rem; }
+  .kpi { background: var(--paper-card); border: 1px solid rgba(201, 210, 194, 0.7); border-radius: var(--radius); box-shadow: var(--shadow); padding: 1rem 1.15rem 0.95rem; display: flex; flex-direction: column; gap: 0.25rem; }
+  .kpi-label { font-size: 0.85rem; color: var(--ink-soft); font-weight: 500; display: flex; align-items: center; gap: 0.4rem; }
+  .kpi-tag { font-size: 0.7rem; font-weight: 600; color: var(--stamp); background: rgba(178, 58, 46, 0.09); border-radius: 999px; padding: 0.05rem 0.45rem; }
+  .kpi-value { font-family: var(--font-display); font-size: clamp(1.35rem, 2.1vw, 1.75rem); font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .kpi-value-text { font-family: var(--font-body); font-size: clamp(1.1rem, 1.7vw, 1.35rem); display: flex; align-items: center; white-space: normal; }
+  .kpi-value-text .cat-icon { width: 1.1em; height: 1.1em; color: var(--stamp); }
+  .kpi-note { font-size: 0.82rem; color: var(--ink-soft); }
+  .delta { font-weight: 600; font-family: var(--font-display); font-size: 0.8rem; white-space: nowrap; }
+  .delta.is-up { color: var(--stamp); }
+  .delta.is-down { color: var(--success); }
+
+  /* --- Grafikon godine + udjeli kategorija --- */
+  .dash-charts { display: grid; grid-template-columns: minmax(0, 2.1fr) minmax(0, 1fr); gap: 0.9rem; margin-top: 0.9rem; align-items: stretch; }
+  .year-chart { margin: 0; border: 1px solid rgba(201, 210, 194, 0.7); border-radius: var(--radius); box-shadow: var(--shadow); background: var(--paper-card); }
+  .year-chart-stats dt { font-family: var(--font-body); letter-spacing: 0; text-transform: none; font-size: 0.78rem; }
+  .yc-segmented { border-radius: var(--radius-sm); overflow: hidden; border-color: var(--border); }
+  .yc-segmented button { font-family: var(--font-body); letter-spacing: 0; text-transform: none; font-size: 0.85rem; font-weight: 500; }
+  .yc-select span { font-family: var(--font-body); letter-spacing: 0; text-transform: none; }
+  .year-chart-plot { border-bottom-color: var(--border); }
+  .year-chart-grid { border-top: 1px dashed rgba(201, 210, 194, 0.8); }
+  .year-chart-seg { background: #33413a; }
+  .year-chart-seg.is-top { border-radius: 6px 6px 0 0; }
+  .year-chart-xaxis span { font-family: var(--font-body); letter-spacing: 0; text-transform: none; }
+  .year-chart-xaxis span.is-now { color: var(--stamp); font-weight: 700; }
+  .year-chart-avg span { font-family: var(--font-body); letter-spacing: 0; text-transform: none; background: var(--paper-card); padding: 0 0.3rem; border-radius: 4px; }
+  .year-chart-tip { border-radius: var(--radius-sm); box-shadow: 0 10px 30px rgba(28, 38, 32, 0.18); }
+
+  .share-card { background: var(--paper-card); border: 1px solid rgba(201, 210, 194, 0.7); border-radius: var(--radius); box-shadow: var(--shadow); padding: 1rem 1.15rem; }
+  .share-card h3 { margin: 0 0 0.8rem; }
+  .share-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.7rem; }
+  .share-row { display: flex; justify-content: space-between; gap: 0.6rem; font-size: 0.88rem; }
+  .share-name { display: flex; align-items: center; min-width: 0; }
+  .share-name .cat-icon { color: var(--ink-soft); }
+  .share-value { font-family: var(--font-display); font-size: 0.85rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .share-bar { position: relative; display: flex; align-items: center; gap: 0.5rem; margin-top: 0.25rem; }
+  .share-bar span { display: block; height: 8px; border-radius: 999px; background: linear-gradient(90deg, #2F6B3A, #4f8a58); min-width: 4px; }
+  .share-list li:first-child .share-bar span { background: linear-gradient(90deg, var(--stamp-dark), var(--stamp)); }
+  .share-bar em { font-style: normal; font-size: 0.75rem; color: var(--ink-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  /* --- Tablica kategorija: toplinska karta, trend --- */
+  .table-card { margin-top: 0.9rem; overflow-x: auto; border-radius: var(--radius); }
+  .table-card table { margin: 0; }
+  .cat-table td, .cat-table th { padding: 0.5rem 0.6rem; }
+  .cat-table tbody tr:nth-child(even) td { background: transparent; }
+  .cat-table .heat-cell { background: rgba(var(--heat-rgb), calc(var(--heat, 0) * 0.42)) !important; }
+  .cat-table tbody tr:hover td { box-shadow: inset 0 1px 0 var(--border), inset 0 -1px 0 var(--border); }
+  .cat-table .heat-cell.is-now { box-shadow: inset 2px 0 0 rgba(178, 58, 46, 0.35), inset -2px 0 0 rgba(178, 58, 46, 0.35); }
+  .cat-table .zero { color: var(--border); }
+  .cat-table tr.is-empty .cat-cell { opacity: 0.5; }
+  .cat-table .row-total { font-weight: 600; }
+  .cat-table tbody tr:last-child th { background: var(--ink); color: var(--paper); font-family: var(--font-display); font-size: 0.8rem; }
+  .trend-header { width: 96px; }
+  .trend-cell { padding-top: 0.2rem !important; padding-bottom: 0.2rem !important; }
+  .spark { width: 84px; height: 22px; display: block; }
+  .spark polyline { fill: none; stroke: var(--success); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+  @media (max-width: 1100px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .dash-charts { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 600px) {
+    .kpi-grid { gap: 0.6rem; }
+    .kpi { padding: 0.8rem 0.85rem; }
+    .kpi-value { font-size: 1.2rem; }
+    .dash-head h2 { font-size: 1.35rem; }
+    table { border-radius: var(--radius-sm); }
+  }
+  /* Year chart: kartica koja raste do visine susjedne kartice, stupci zaobljeni,
+     tekući mjesec crven, vlastiti zbrojevi samo kad je odabrana jedna kategorija */
+  .year-chart { display: flex; flex-direction: column; padding: 1rem 1.15rem 0.9rem; }
+  .year-chart-body { flex: 1; grid-template-rows: minmax(230px, 1fr) auto; }
+  .year-chart:not(.mode-cat) .year-chart-stats { display: none; }
+  .year-chart-stats dd { font-size: 1rem; }
+  .yc-segmented { border: 1px solid var(--border); background: var(--paper); padding: 3px; gap: 3px; display: inline-flex; }
+  .yc-segmented button { border: 0 !important; border-radius: 6px; padding: 0.35rem 0.8rem; background: transparent; color: var(--ink-soft); }
+  .yc-segmented button[aria-pressed="true"] { background: var(--paper-card); color: var(--ink); box-shadow: 0 1px 3px rgba(28, 38, 32, 0.15); }
+  .yc-select { gap: 0.5rem; }
+  .year-chart-yaxis span { font-size: 0.72rem; }
+  .year-chart-cols { gap: clamp(4px, 1vw, 12px); padding: 0 6px; }
+  .year-chart-cols:not(.is-stacked) .year-chart-col.is-now .year-chart-seg { background: var(--stamp); }
+  .year-chart-avg { border-top-color: rgba(178, 58, 46, 0.55); }
+  .year-chart-avg span { font-size: 0.72rem; }
+
+  /* Mobitel: gumbi za snimanje, mjesečne kartice, filteri i kartice računa */
+  .capture-button { font-family: var(--font-body); font-size: 0.92rem; font-weight: 600; letter-spacing: 0; text-transform: none; border-radius: var(--radius); border-width: 1px; box-shadow: var(--shadow); }
+  .capture-grid form:first-child .capture-button { background: var(--stamp); color: #fff; border-color: var(--stamp); }
+  .capture-secondary { border-color: rgba(201, 210, 194, 0.9); color: var(--ink); }
+  .capture-manual .button { width: 100%; }
+  .month-card { border-color: rgba(201, 210, 194, 0.7); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+  .month-card > summary { font-family: var(--font-body); }
+  .month-card > summary span:last-child { font-family: var(--font-display); font-variant-numeric: tabular-nums; }
+  .month-cat-bar { border-radius: 999px; }
+  .month-cat-bar span { background: linear-gradient(90deg, #2F6B3A, #4f8a58); border-radius: 999px; }
+  .filters-details > summary { font-family: var(--font-body); letter-spacing: 0; text-transform: none; border-radius: var(--radius); }
+  .sort-chips a { font-family: var(--font-body); font-size: 0.82rem; }
+  .mobile-card { border-color: rgba(201, 210, 194, 0.7); border-left: 3px solid var(--success); border-radius: var(--radius); box-shadow: var(--shadow); }
+  td a.button.button-secondary.button-sm { border: 1px solid var(--border); background: var(--paper-card); color: var(--ink); }
+  td a.button.button-secondary.button-sm:hover { border-color: var(--ink-soft); background: var(--ledger-stripe); }
 </style>
   </head>
   <body>
@@ -5142,9 +5455,9 @@ INDEX_TEMPLATE = (
         <pre style="max-height:200px; overflow:auto;">{% for line in progress %}{{ line }}&#10;{% endfor %}</pre>
       </div>
     {% endif %}
-    {# Načini učitavanja. Mobitel: kamera, galerija, mrežno mjesto + ručni unos.
-       PC: slika računa, ručni unos, mrežno mjesto. Odabir datoteka odmah šalje formu
-       (js-autosubmit); mrežno mjesto koristi ONEDRIVE_IMPORT_DIR iz konfiguracije. #}
+    {# Načini učitavanja. Mobitel: kamera, galerija, zajedničko mjesto + ručni unos.
+       PC: slike računa, ručni unos, zajedničko mjesto. Odabir datoteka odmah šalje formu
+       (js-autosubmit); zajedničko mjesto je ono iz Postavki (import_source_hint = putanja). #}
     {% set image_accept = "image/*,.heic,.heif,.tif,.tiff" %}
         <div class="only-mobile mobile-capture">
       <div class="capture-grid">
@@ -5163,9 +5476,9 @@ INDEX_TEMPLATE = (
           </label>
         </form>
         <form action="{{ url_for('import_onedrive') }}" method="post" class="js-show-overlay capture-wide">
-          <button class="capture-button capture-secondary" type="submit">
+          <button class="capture-button capture-secondary" type="submit" title="{{ import_source_hint }}">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
-            Učitaj slike računa iz mrežnog mjesta
+            Učitaj slike računa iz zajedničkog mjesta
           </button>
         </form>
       </div>
@@ -5177,16 +5490,17 @@ INDEX_TEMPLATE = (
     <div class="panel-form only-desktop import-actions">
       <form action="{{ url_for('upload_receipt') }}" method="post" enctype="multipart/form-data" class="js-autosubmit">
         <label class="button button-primary">
-          Učitaj sliku računa
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+          Učitaj slike računa
           <input class="visually-hidden" type="file" name="image" accept="{{ image_accept }}" multiple />
         </label>
       </form>
       <form action="{{ url_for('upload_receipt') }}" method="post">
         <input type="hidden" name="manual" value="on" />
-        <button class="button button-secondary" type="submit">Ručni unos računa</button>
+        <button class="button button-secondary" type="submit"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.38 3.62a1 1 0 0 1 3 3L7.37 18.64a2 2 0 0 1-.86.5l-2.87.84a.5.5 0 0 1-.62-.62l.84-2.87a2 2 0 0 1 .5-.86z"/></svg>Ručni unos računa</button>
       </form>
       <form action="{{ url_for('import_onedrive') }}" method="post" class="js-show-overlay">
-        <button class="button button-secondary" type="submit">Učitaj slike računa iz mrežnog mjesta</button>
+        <button class="button button-secondary" type="submit" title="{{ import_source_hint }}"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>Učitaj slike računa iz zajedničkog mjesta</button>
       </form>
     </div>
     <div class="upload-overlay" id="upload-overlay" role="status" aria-live="polite">
@@ -5218,19 +5532,19 @@ INDEX_TEMPLATE = (
     </script>
 
     {# Grafikon po mjesecima odabrane godine (isti ?year= kao pregled kategorija).
-       Načini: Ukupno | Po kategorijama (složeno: top 5 svakog mjeseca + "Ostale
+       Načini: Ukupno | Kategorije (složeno: top 5 svakog mjeseca + "Ostale
        kategorije", boje po rangu u mjesecu, bez legende — oblačić) | jedna kategorija. Crta ga JS iz JSON-a
        (year-chart-data); odabir se pamti u localStorage. #}
     {# Naslov "Pregled kategorija po godini" s izborom godine stoji iznad grafikona;
        tablica (desktop) i mjesečne kartice (mobitel) su ispod grafikona. #}
     {% if category_summary %}
-      <h2 id="categories-section">Pregled kategorija po godini
+      <div class="dash-head" id="categories-section">
+        <h2>Pregled godine</h2>
         {% if available_years and available_years|length > 1 %}
-          <form method="get"
-                action="{{ url_for('index') }}#categories-section"
-                style="display:inline;">
-            <select name="year" onchange="this.form.submit()">
-              {% for year in available_years %}
+          <form method="get" action="{{ url_for('index') }}#categories-section" class="year-switch">
+            <label class="visually-hidden" for="year-select">Godina</label>
+            <select name="year" id="year-select" onchange="this.form.submit()">
+              {% for year in available_years|reverse %}
                 <option value="{{ year }}" {% if year == current_year %}selected{% endif %}>{{ year }}</option>
               {% endfor %}
             </select>
@@ -5238,17 +5552,50 @@ INDEX_TEMPLATE = (
             <input type="hidden" name="dir" value="{{ direction }}" />
           </form>
         {% else %}
-          ({{ current_year }})
+          <span class="year-single">{{ current_year }}</span>
         {% endif %}
-      </h2>
+      </div>
     {% endif %}
+    {% if dashboard %}
+      {# Kartice s ključnim brojkama (build_dashboard_stats) #}
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-label">Ukupno {{ current_year }}</div>
+          <div class="kpi-value">{{ money(dashboard.total, current_year) }}</div>
+          {% if dashboard.comparison %}
+            {% set ch = dashboard.comparison.change %}
+            <div class="kpi-note"><span class="delta {{ 'is-up' if ch > 0 else 'is-down' }}">{{ '▲' if ch > 0 else '▼' }} {{ ('%.1f'|format(ch|abs)).replace('.', ',') }} %</span> {{ dashboard.comparison.label }}</div>
+          {% else %}
+            <div class="kpi-note">{{ dashboard.months_with_data }} {{ 'mjesec' if dashboard.months_with_data == 1 else 'mjeseca' if dashboard.months_with_data in (2, 3, 4) else 'mjeseci' }} s računima</div>
+          {% endif %}
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Prosjek po mjesecu</div>
+          <div class="kpi-value">{{ money(dashboard.average, current_year) }}</div>
+          <div class="kpi-note">od mjeseci s računima ({{ dashboard.months_with_data }})</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">{{ dashboard.month_card.title }}{% if dashboard.month_card.partial %} <span class="kpi-tag">do danas</span>{% endif %}</div>
+          <div class="kpi-value">{{ money(dashboard.month_card.value, current_year) }}</div>
+          <div class="kpi-note">{{ dashboard.month_card.note }}</div>
+        </div>
+        {% if dashboard.top_category %}
+        <div class="kpi">
+          <div class="kpi-label">Najveća kategorija</div>
+          <div class="kpi-value kpi-value-text">{{ category_icon(dashboard.top_category.name) }}{{ dashboard.top_category.name }}</div>
+          <div class="kpi-note">{{ money(dashboard.top_category.value, current_year) }} · {{ ('%.0f'|format(dashboard.top_category.share)) }} % godine</div>
+        </div>
+        {% endif %}
+      </div>
+    {% endif %}
+    <div class="dash-charts">
     {% if year_chart %}
       <section class="year-chart" id="year-chart" aria-label="Potrošnja po mjesecima {{ current_year }}">
         <div class="year-chart-head">
           <div class="year-chart-controls">
           <div class="yc-segmented" role="group" aria-label="Prikaz grafikona">
             <button type="button" data-mode="total">Ukupno</button>
-            <button type="button" data-mode="stack">Po kategorijama</button>
+            <button type="button" data-mode="stack">Kategorije</button>
           </div>
           <label class="yc-select">
             <span>Kategorija</span>
@@ -5272,11 +5619,27 @@ INDEX_TEMPLATE = (
             <div class="year-chart-cols" id="yc-cols"></div>
           </div>
           <div class="year-chart-xaxis" aria-hidden="true">
-            {% for label in month_short %}<span>{{ label }}</span>{% endfor %}
+            {% for label in month_short %}<span{% if dashboard and dashboard.current_month == loop.index0 %} class="is-now"{% endif %}>{{ label }}</span>{% endfor %}
           </div>
         </div>
       </section>
-      <script type="application/json" id="year-chart-data">{{ dict(year_chart, year=current_year, currency=(' kn' if current_year < 2023 else ' €'), months=month_names)|tojson }}</script>
+      {% if dashboard %}
+      <section class="share-card" aria-label="Udio kategorija u {{ current_year }}">
+        <h3>Kategorije u {{ current_year }}.</h3>
+        <ol class="share-list">
+          {% for row in dashboard.shares %}
+            <li>
+              <div class="share-row">
+                <span class="share-name">{% if row.name %}{{ category_icon(row.name) }}{{ row.name }}{% else %}Ostale ({{ row.count }}){% endif %}</span>
+                <span class="share-value">{{ money(row.value, current_year) }}</span>
+              </div>
+              <div class="share-bar"><span style="width: {{ (100 * row.value / dashboard.share_peak)|round(1) }}%"></span><em>{{ ('%.0f'|format(row.share)) if row.share >= 1 else '<1' }} %</em></div>
+            </li>
+          {% endfor %}
+        </ol>
+      </section>
+      {% endif %}
+      <script type="application/json" id="year-chart-data">{{ dict(year_chart, year=current_year, currency=(' kn' if current_year < 2023 else ' €'), months=month_names, now=(dashboard.current_month if dashboard else none))|tojson }}</script>
       <script>
       {% raw %}
       (function () {
@@ -5365,7 +5728,7 @@ INDEX_TEMPLATE = (
           cols.innerHTML = '';
           cols.classList.toggle('is-stacked', state.mode === 'stack');
           values.forEach(function (monthTotal, mi) {
-            var col = el('button', 'year-chart-col' + (mi < 2 ? ' tip-left' : mi > 9 ? ' tip-right' : '') + (monthTotal > 0 ? '' : ' is-empty'));
+            var col = el('button', 'year-chart-col' + (mi < 2 ? ' tip-left' : mi > 9 ? ' tip-right' : '') + (monthTotal > 0 ? '' : ' is-empty') + (mi === data.now ? ' is-now' : ''));
             col.type = 'button';
             col.setAttribute('aria-label', data.months[mi] + ' ' + data.year + ': ' + money(monthTotal));
             var bar = el('span', 'year-chart-bar');
@@ -5410,6 +5773,8 @@ INDEX_TEMPLATE = (
             cols.appendChild(col);
           });
 
+          document.getElementById('year-chart').className = 'year-chart mode-' + state.mode;
+
           // kontrole
           Array.prototype.forEach.call(buttons, function (b) {
             b.setAttribute('aria-pressed', b.getAttribute('data-mode') === state.mode ? 'true' : 'false');
@@ -5438,36 +5803,39 @@ INDEX_TEMPLATE = (
       {% endraw %}
       </script>
     {% endif %}
+    </div>
 
     {% if category_summary %}
-      <table class="only-desktop">
+      <div class="table-card only-desktop">
+      <table class="cat-table">
         <thead>
           <tr>
             <th>Kategorija</th>
             {% for month in month_names %}
               <th class="amount-header">{{ month }}</th>
             {% endfor %}
+            <th class="amount-header">Ukupno</th>
             <th class="amount-header">Prosjek</th>
+            <th class="trend-header">Trend</th>
           </tr>
         </thead>
         <tbody>
           {% for category, values in category_summary.items() %}
-            <tr>
+            {% set heat = dashboard.heat[category] if dashboard and category in dashboard.heat else none %}
+            <tr class="{{ 'is-empty' if (values|sum) == 0 else '' }}">
               <td class="cat-cell">{{ category_label(category) }}</td>
                 {% for value in values %}
-              <td class="amount-cell">
+              <td class="amount-cell heat-cell{% if dashboard and dashboard.current_month == loop.index0 %} is-now{% endif %}"{% if heat and value > 0 %} style="--heat: {{ heat[loop.index0] }}"{% endif %}>
                 <a href="{{ url_for('category_items',
                             category=category,
                             year=current_year,
                             month=loop.index) }}"
-                class="cell-link">
-                {{ ("%.2f"|format(value)).replace(".", ",") }}
-                </a>
+                class="cell-link">{% if value > 0 %}{{ ("%.2f"|format(value)).replace(".", ",") }}{% else %}<span class="zero">–</span>{% endif %}</a>
               </td>
                 {% endfor %}
-              <td class="amount-cell">
-                {{ ("%.2f"|format((values|sum)/12)).replace(".", ",") }}
-              </td>
+              <td class="amount-cell row-total">{% if (values|sum) > 0 %}{{ ("%.2f"|format(values|sum)).replace(".", ",") }}{% else %}<span class="zero">–</span>{% endif %}</td>
+              <td class="amount-cell">{% if (values|sum) > 0 %}{{ ("%.2f"|format((values|sum)/12)).replace(".", ",") }}{% else %}<span class="zero">–</span>{% endif %}</td>
+              <td class="trend-cell">{% if dashboard and category in dashboard.sparks %}<svg class="spark" viewBox="0 0 84 22" aria-hidden="true"><polyline points="{{ dashboard.sparks[category] }}"/></svg>{% endif %}</td>
             </tr>
           {% endfor %}
 
@@ -5479,12 +5847,13 @@ INDEX_TEMPLATE = (
             {{ ("%.2f"|format(total)).replace(".", ",") }}
           </th>
         {% endfor %}
-        <th class="amount-header"></th>   {# ova ćelija ostaje prazna #}
+        <th class="amount-header">{{ ("%.2f"|format(monthly_totals|sum)).replace(".", ",") }}</th>
+        <th class="amount-header"></th>
+        <th></th>
       </tr>
-
-          </tr>
         </tbody>
       </table>
+      </div>
 
       {# Mobitel: mjeseci kao kartice (najnoviji prvi), kategorije s iznosom i trakom #}
       <div class="only-mobile">
@@ -5646,7 +6015,7 @@ INDEX_TEMPLATE = (
                 <span class="warranty-pill warranty-no">Ne</span>
               {% endif %}
             </td>
-            <td><a class="button button-primary" href="{{ url_for('receipt_detail', receipt_id=receipt.id) }}">Uredi</a></td>
+            <td><a class="button button-secondary button-sm" href="{{ url_for('receipt_detail', receipt_id=receipt.id) }}">Uredi</a></td>
           </tr>
           {% endfor %}
         </tbody>
@@ -6385,7 +6754,7 @@ CATEGORY_ITEMS_TEMPLATE = (
                 <td class="amount-cell" data-label="Jed. cijena">{% if item.unit_price is not none %}{{ ('%.2f'|format(item.unit_price)).replace('.', ',') }}{% endif %}</td>
                 <td class="amount-cell" data-label="Ukupno">{% if item.total_price is not none %}{{ ('%.2f'|format(item.total_price)).replace('.', ',') }}{% endif %}</td>
                 <td>
-                  <a class="button button-primary"
+                  <a class="button button-secondary button-sm"
                      href="{{ url_for('receipt_detail', receipt_id=item.receipt_id) }}">
                     Otvori račun
                   </a>
@@ -6407,7 +6776,7 @@ CATEGORY_ITEMS_TEMPLATE = (
 )
 
 
-# Postavke mrežnog mjesta za uvoz ("Iz mrežnog mjesta"): folder na disku ili
+# Postavke zajedničkog mjesta za uvoz ("Iz zajedničkog mjesta"): folder na disku ili
 # OneDrive oblak (Microsoft Graph, device code prijava). Vidi /settings rute.
 SETTINGS_TEMPLATE = (
     """
@@ -6550,9 +6919,9 @@ SETTINGS_TEMPLATE = (
         {% endif %}
       </div>
 
-      <h1 style="margin-top: 2rem;">Mjesto za uvoz</h1>
+      <h1 style="margin-top: 2rem;">Zajedničko mjesto za uvoz</h1>
       <p class="small-text">
-        Odakle gumb <strong>Učitaj slike računa iz mrežnog mjesta</strong> uzima slike.
+        Odakle gumb <strong>Učitaj slike računa iz zajedničkog mjesta</strong> uzima slike.
         Uvezena slika se nakon spremanja ili odbacivanja računa briše s izvora.
       </p>
 
@@ -6720,8 +7089,8 @@ CATEGORY_WIZARD_TEMPLATE = (
     + """
       .cw-steps { display: flex; gap: 0.4rem; flex-wrap: wrap; margin: 1rem 0 0; padding: 0; list-style: none; }
       .cw-steps li {
-        font-family: var(--font-display); font-size: 0.72rem; letter-spacing: 0.05em; text-transform: uppercase;
-        color: var(--ink-soft); padding: 0.25rem 0.6rem; border: 1px solid var(--border); border-radius: 2px;
+        font-family: var(--font-body); font-size: 0.82rem; font-weight: 500;
+        color: var(--ink-soft); padding: 0.3rem 0.75rem; border: 1px solid var(--border); border-radius: 999px; background: var(--paper-card);
       }
       .cw-steps li.is-current { color: var(--stamp); border-color: var(--stamp); }
       .cw-step[hidden] { display: none; }

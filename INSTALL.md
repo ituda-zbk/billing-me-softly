@@ -81,8 +81,8 @@ Moze se postaviti kao prava environment varijabla (nacin se razlikuje po OS-u: `
 | `GEMINI_REQUESTS_PER_MINUTE` | `2` | Maksimalan broj zahtjeva po minuti (sliding window, 60 s) |
 | `GEMINI_MAX_429_RETRIES` | `4` | Broj ponovnih pokusaja kod rate limita (429) |
 | `GEMINI_IMAGES_PER_REQUEST` | `5` | Koliko slika ide u jedan Gemini zahtjev (dnevna kvota broji zahtjeve, ne slike) |
-| `MAX_UPLOAD_FILES` | `100` | Maksimalan broj slika po jednom uploadu ili uvozu iz mreznog mjesta |
-| `ONEDRIVE_IMPORT_DIR` | *(prazno)* | Putanja do OneDrive foldera za grupni uvoz racuna (npr. `C:\Users\<ime>\OneDrive\...` na Windowsu, ili put do lokalno sinkroniziranog foldera na Linuxu/macOS) |
+| `MAX_UPLOAD_FILES` | `100` | Maksimalan broj slika po jednom uploadu ili uvozu iz zajednickog mjesta |
+| `ONEDRIVE_IMPORT_DIR` | *(prazno)* | Putanja do OneDrive foldera za grupni uvoz racuna (npr. `C:\Users\<ime>\OneDrive\...` na Windowsu, ili put do lokalno sinkroniziranog foldera na Linuxu/macOS); vrijedi dok se u **Postavke → Zajednicko mjesto za uvoz** ne spremi drugo |
 | `MOBILE_EXPORT_DIR` | *(prazno)* | Postojeći folder za `Racuni.html`, HTML izvještaj svih računa za čitanje na bilo kojem uređaju. Osvježava se kad se pregleda zadnji račun iz učitavanja i na gumb **Izvoz** (prazno = isključeno). Vrijedi dok se folder i naziv izvještaja ne spreme u **Postavke → Mjesto za izvoz izvještaja** |
 | `BILLING_DATA_DIR` | `~/BillingMeSoftly` | Gdje se sprema `receipts.db` i `uploads/`; promijeni samo ako zadana lokacija u home folderu ne odgovara |
 | `BMS_PORT` | `5000` | Port na kojem pokretac (`start.py`) pokrece server |
