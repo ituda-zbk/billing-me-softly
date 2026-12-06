@@ -5306,6 +5306,7 @@ INDEX_TEMPLATE = (
   .dash-head { display: flex; align-items: center; gap: 0.9rem; margin: 2rem 0 0.9rem; flex-wrap: wrap; }
   .dash-head h2 { margin: 0; font-size: 1.6rem; letter-spacing: -0.02em; }
   .year-switch { margin: 0; }
+  .year-single { font-family: var(--font-display); font-weight: 600; font-size: 1.1rem; color: var(--ink-soft); }
   .year-switch select { min-height: 36px; font-weight: 600; background: var(--paper-card); }
   .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.9rem; }
   .kpi { background: var(--paper-card); border: 1px solid rgba(201, 210, 194, 0.7); border-radius: var(--radius); box-shadow: var(--shadow); padding: 1rem 1.15rem 0.95rem; display: flex; flex-direction: column; gap: 0.25rem; }
@@ -5521,14 +5522,14 @@ INDEX_TEMPLATE = (
     </script>
 
     {# Grafikon po mjesecima odabrane godine (isti ?year= kao pregled kategorija).
-       Načini: Ukupno | Po kategorijama (složeno: top 5 svakog mjeseca + "Ostale
+       Načini: Ukupno | Kategorije (složeno: top 5 svakog mjeseca + "Ostale
        kategorije", boje po rangu u mjesecu, bez legende — oblačić) | jedna kategorija. Crta ga JS iz JSON-a
        (year-chart-data); odabir se pamti u localStorage. #}
     {# Naslov "Pregled kategorija po godini" s izborom godine stoji iznad grafikona;
        tablica (desktop) i mjesečne kartice (mobitel) su ispod grafikona. #}
     {% if category_summary %}
       <div class="dash-head" id="categories-section">
-        <h2>Pregled {{ current_year }}</h2>
+        <h2>Pregled godine</h2>
         {% if available_years and available_years|length > 1 %}
           <form method="get" action="{{ url_for('index') }}#categories-section" class="year-switch">
             <label class="visually-hidden" for="year-select">Godina</label>
@@ -5540,6 +5541,8 @@ INDEX_TEMPLATE = (
             <input type="hidden" name="sort" value="{{ sort_by }}" />
             <input type="hidden" name="dir" value="{{ direction }}" />
           </form>
+        {% else %}
+          <span class="year-single">{{ current_year }}</span>
         {% endif %}
       </div>
     {% endif %}
@@ -5582,7 +5585,7 @@ INDEX_TEMPLATE = (
           <div class="year-chart-controls">
           <div class="yc-segmented" role="group" aria-label="Prikaz grafikona">
             <button type="button" data-mode="total">Ukupno</button>
-            <button type="button" data-mode="stack">Po kategorijama</button>
+            <button type="button" data-mode="stack">Kategorije</button>
           </div>
           <label class="yc-select">
             <span>Kategorija</span>
