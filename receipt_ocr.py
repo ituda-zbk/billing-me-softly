@@ -5990,7 +5990,7 @@ DETAIL_TEMPLATE = (
 
             <div class="actions">
               <button class="button button-secondary" type="button" id="add-item">Dodaj stavku</button>
-              <button class="button button-primary" type="submit">Spremi promjene</button>
+              <button class="button button-primary" type="submit">{{ 'Spremi račun' if is_new else 'Spremi promjene' }}</button>
               {% if is_new %}
                 <button class="button button-secondary" type="submit"
                         formaction="{{ url_for('discard_new_receipt') }}"
