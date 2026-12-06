@@ -15,7 +15,7 @@ Isti postupak na Windowsu, Linuxu i macOS-u; jedino se razlikuje datoteka na koj
 - Linux: `./start.sh`
 - bilo gdje: `python start.py` (na Linuxu/macOS `python3`)
 
-Prvo pokretanje pripremi okruzenje: privatno Python okruzenje u `.venv/` pokraj aplikacije (sistemski Python ostaje netaknut; na Debianu/Ubuntuu treba paket `python3-venv`), ovisnosti iz `requirements.txt`, data direktorij i `GEMINI_API_KEY` (pita jednom, sprema u `~/BillingMeSoftly/.env`). Svako pokretanje zatim pokrene server u pozadini (prozor se moze zatvoriti) i otvori `http://localhost:5000` u pregledniku; ako aplikacija vec radi, samo otvori preglednik.
+Prvo pokretanje pripremi okruzenje: privatno Python okruzenje u `.venv/` pokraj aplikacije (sistemski Python ostaje netaknut; na Debianu/Ubuntuu treba paket `python3-venv`), ovisnosti iz `requirements.txt`, data direktorij i `GEMINI_API_KEY` (pita jednom, sprema u `~/BillingMeSoftly/.env`). Svako pokretanje zatim pokrene server u pozadini (prozor se moze zatvoriti) i otvori aplikaciju u pregledniku na mreznoj adresi racunala (npr. `http://192.168.1.21:5000/`, ista adresa radi i s mobitela u istoj mrezi); bez mreze (ili s `--host 127.0.0.1`) na `http://localhost:5000/`. Ako aplikacija vec radi, samo otvori preglednik.
 
 | Naredba | Opis |
 |--------|------|

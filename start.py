@@ -11,7 +11,9 @@ Prvo pokretanje (priprema okruženja, jednom):
 Svako pokretanje:
   - ako aplikacija već radi, samo otvori preglednik
   - inače pokreni server u pozadini (log u <data>/logs/server.log), pričekaj da
-    odgovori i otvori preglednik na http://localhost:<port>
+    odgovori i otvori preglednik na adresi računala u lokalnoj mreži
+    (npr. http://192.168.1.21:5000/, ista adresa radi i s mobitela), a bez
+    mreže na http://localhost:<port>/
 
 Korištenje:
   python start.py               pripremi (ako treba), pokreni, otvori preglednik
@@ -25,9 +27,11 @@ Na Windowsu dvoklik na start.bat, na macOS-u start.command, na Linuxu ./start.sh
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -285,6 +289,40 @@ def stop_server() -> int:
     return 0
 
 
+def lan_address():
+    """IP adresa kojom ovo računalo izlazi u mrežu, ili None (nema mreže).
+
+    UDP connect ne šalje nijedan paket: samo pita sustav kojim bi sučeljem
+    poslao promet prema adresi izvan računala (192.0.2.1 je rezervirana
+    TEST-NET adresa). Bez mrežne veze nema rute i connect javi grešku."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 9))
+            address = sock.getsockname()[0]
+        ip = ipaddress.ip_address(address)
+    except (OSError, ValueError):
+        return None
+    # 169.254.x.x = sustav nije dobio adresu od mreže; s nje nitko ne pristupa.
+    if ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+        return None
+    return address
+
+
+def app_url(host: str, port: int) -> str:
+    """Adresa za preglednik: mrežna adresa računala kad server sluša na svim
+    sučeljima i mreža postoji (radi i na drugim uređajima), inače localhost."""
+    local = f"http://localhost:{port}/"
+    if host in ("0.0.0.0", "", "::"):
+        address = lan_address()
+        return f"http://{address}:{port}/" if address else local
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return local
+    except ValueError:
+        return local if host == "localhost" else f"http://{host}:{port}/"
+    return f"http://{host}:{port}/"
+
+
 def open_browser(url: str) -> None:
     if not webbrowser.open(url):
         say(f"Otvori u pregledniku: {url}")
@@ -306,24 +344,27 @@ def main(argv=None) -> int:
 
     port = args.port or int(setting("BMS_PORT", str(DEFAULT_PORT)))
     host = args.host or setting("BMS_HOST", DEFAULT_HOST)
-    url = f"http://localhost:{port}"
+    url = app_url(host, port)
+    local_url = f"http://localhost:{port}/"
+    also_local = "" if url == local_url else f"; na ovom računalu i {local_url}"
 
     state = probe(port)
     if args.status:
-        say({"ours": f"Radi: {url}", "other": f"Port {port} koristi drugi program.", "free": "Ne radi."}[state])
+        say({"ours": f"Radi: {url}{also_local}", "other": f"Port {port} koristi drugi program.", "free": "Ne radi."}[state])
         return 0 if state == "ours" else 1
 
     try:
         if state == "other":
             raise LauncherError(f"Port {port} već koristi drugi program. Pokreni s --port 5001 (ili postavi BMS_PORT).")
         if state == "ours":
-            say(f"Aplikacija već radi: {url}")
+            say(f"Aplikacija već radi: {url}{also_local}")
         else:
             prepare_environment()
             say("Pokrećem server u pozadini ...")
             pid = start_server(host, port)
             wait_until_ready(pid, port)
-            say(f"Aplikacija radi: {url}  (log: {log_file()}; zaustavljanje: start --stop)")
+            say(f"Aplikacija radi: {url}{also_local}")
+            say(f"Log: {log_file()}; zaustavljanje: start --stop")
     except LauncherError as exc:
         say(f"GREŠKA: {exc}")
         return 1
