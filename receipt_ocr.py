@@ -3752,14 +3752,13 @@ BASE_STYLE = """
     color: var(--stamp);
     border-color: var(--stamp);
     background: var(--paper-card);
-    transform: rotate(-1deg);
   }
   .button-primary:hover {
     background: var(--stamp);
     color: var(--paper-card);
   }
   .button-primary:active {
-    transform: rotate(-1deg) translateY(1px);
+    transform: translateY(1px);
   }
 
   .button-secondary {
