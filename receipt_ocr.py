@@ -3175,7 +3175,7 @@ def create_app(db_path: str, default_lang: str) -> Flask:
         """Povratak na dashboard kad je pregledan zadnji račun iz učitavanja."""
         export_error = _refresh_mobile_export(db_path)
         if export_error:
-            return redirect(url_for("index", error=f"Izvoz za mobitel nije osvježen: {export_error}"))
+            return redirect(url_for("index", error=f"Izvoz izvještaja nije osvježen: {export_error}"))
         return redirect(url_for("index"))
 
     @app.route("/export_mobile", methods=["POST"])
@@ -4830,7 +4830,7 @@ INDEX_TEMPLATE = (
       <div class="topbar-actions">
         <a class="button button-onbar only-desktop" href="/">Osvježi</a>
         <form method="post" action="{{ url_for('export_mobile') }}" style="margin:0;">
-          <button class="button button-onbar" type="submit" title="Osvježi HTML izvoz svih računa za čitanje na mobitelu">Izvoz</button>
+          <button class="button button-onbar" type="submit" title="Osvježi HTML izvoz svih računa za čitanje">Izvoz</button>
         </form>
         <a class="button button-onbar" href="{{ url_for('settings_page') }}" title="Postavke uvoza i izvoza">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -6265,7 +6265,7 @@ SETTINGS_TEMPLATE = (
           {% for name in category_names %}{{ category_icon(name) }}{{ name }}{% if not loop.last %} &middot; {% endif %}{% endfor %}
         </p>
         <p class="small-text">
-          Gemini svaku stavku računa svrstava u jednu od ovih kategorija prema njihovim opisima.
+          Svaka stavka računa svrstava se u jednu od ovih kategorija prema njihovim opisima.
           Preimenovanje kategorije prepisuje i sve postojeće stavke; stavke obrisane kategorije prelaze u Ostalo.
         </p>
         <a class="button button-primary" href="{{ url_for('category_wizard') }}">Uredi kategorije</a>
@@ -6274,11 +6274,11 @@ SETTINGS_TEMPLATE = (
       <h1>Mjesto za izvoz izvještaja</h1>
       <p class="small-text">
         Gumb <strong>Izvoz</strong> na početnoj stranici i kraj svakog pregleda računa zapisuju
-        izvještaj sa svim računima (jedna HTML datoteka za čitanje na mobitelu) u ovaj folder.
+        izvještaj sa svim računima (jedna HTML datoteka za čitanje) u ovaj folder.
       </p>
       <div class="card settings-card {{ 'is-active' if export.enabled else '' }}">
         <div class="card-header">
-          <h2>Izvještaj za mobitel</h2>
+          <h2>HTML izvještaj</h2>
           {% if export.enabled %}<span class="warranty-pill active-pill">Uključeno</span>{% else %}<span class="warranty-pill">Isključeno</span>{% endif %}
         </div>
         <p class="small-text">
@@ -6519,8 +6519,6 @@ CATEGORY_WIZARD_TEMPLATE = (
       .cw-review { list-style: none; padding: 0; margin: 0.6rem 0 0; }
       .cw-review li { padding: 0.35rem 0; border-bottom: 1px dashed var(--border); }
       .cw-review li .small-text { display: block; }
-      .cw-prompt { white-space: pre-wrap; font-size: 0.78rem; max-height: 22rem; overflow: auto;
-                   border: 1px solid var(--border); padding: 0.6rem; background: var(--paper-card); }
       @media (max-width: 600px) {
         .cw-row textarea, .cw-row-main .cw-name { font-size: 16px; }
         .cw-tool { min-width: 44px; height: 44px; }
@@ -6557,7 +6555,7 @@ CATEGORY_WIZARD_TEMPLATE = (
       <section class="cw-step" data-step="preset">
         <h1>Dobro došli! Postavimo kategorije troškova</h1>
         <p class="small-text">
-          Gemini će svaku stavku s računa svrstati u jednu od tvojih kategorija, prema njihovim opisima.
+          Svaka stavka s računa svrstat će se u jednu od tvojih kategorija, prema njihovim opisima.
           Odaberi polazište; u sljedećem koraku sve možeš preimenovati, dodati, obrisati i presložiti.
           Kategorije možeš kasnije mijenjati u Postavkama.
         </p>
@@ -6572,7 +6570,7 @@ CATEGORY_WIZARD_TEMPLATE = (
       <section class="cw-step" data-step="edit" hidden>
         <h1>{{ 'Prilagodi kategorije' if first_run else 'Uredi kategorije' }}</h1>
         <p class="small-text">
-          Naziv se prikazuje na računima i u izvještajima. Opis čita Gemini: što konkretnije napišeš
+          Naziv se prikazuje na računima i u izvještajima. Opis služi za razvrstavanje: što konkretnije napišeš
           što spada u kategoriju (i što ne), to točnije razvrstava. Redoslijed je redoslijed na početnoj stranici.
           <strong>Ostalo</strong> je uvijek zadnja kategorija i ne može se obrisati.
         </p>
@@ -6597,10 +6595,6 @@ CATEGORY_WIZARD_TEMPLATE = (
           <div class="card-header"><h2>Promjene na postojećim računima</h2></div>
           <ul class="cw-review" id="cw-changes"></ul>
         </div>
-        <details class="card">
-          <summary>Što točno dobiva Gemini</summary>
-          <pre class="cw-prompt" id="cw-prompt"></pre>
-        </details>
         <form method="post" action="{{ url_for('category_wizard_save') }}" id="cw-form">
           <input type="hidden" name="categories_json" id="cw-json" />
           <div class="cw-nav">
@@ -6819,7 +6813,7 @@ CATEGORY_WIZARD_TEMPLATE = (
           li.append(row.name);
           const description = document.createElement('span');
           description.className = 'small-text';
-          description.textContent = row.description || '(bez opisa \\u2014 Gemini se ravna samo po nazivu)';
+          description.textContent = row.description || '(bez opisa \\u2014 razvrstava se samo po nazivu)';
           li.appendChild(description);
           list.appendChild(li);
         });
@@ -6849,8 +6843,6 @@ CATEGORY_WIZARD_TEMPLATE = (
         });
         $('cw-changes-card').hidden = !changes.length;
 
-        $('cw-prompt').textContent = 'Kategorije:\\n' + data.map((row) =>
-          '- ' + row.name + (row.description ? ': ' + row.description : '')).join('\\n');
         $('cw-json').value = JSON.stringify(data);
       }
 
@@ -7868,9 +7860,9 @@ def _refresh_mobile_export(db_path: str) -> Optional[str]:
         with _mobile_export_lock:
             receipt_count, item_count = export_receipts_html(db_path, out_path)
     except Exception as exc:
-        log_progress(f"Izvoz za mobitel nije uspio ({out_path}): {exc}")
+        log_progress(f"Izvoz izvještaja nije uspio ({out_path}): {exc}")
         return str(exc)
-    log_progress(f"Izvoz za mobitel osvježen: {receipt_count} računa, {item_count} stavki.")
+    log_progress(f"Izvoz izvještaja osvježen: {receipt_count} računa, {item_count} stavki.")
     return None
 
 
