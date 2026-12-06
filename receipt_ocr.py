@@ -5980,7 +5980,7 @@ DETAIL_TEMPLATE = (
             <div class="alert alert-warning" id="sum-warning" role="alert" {% if not mismatch_warning %}hidden{% endif %}>
               <span>Zbroj stavki se ne slaže s iznosom Ukupno:</span>
               <span id="sum-warning-text">{{ mismatch_warning or '' }}</span>
-              <span class="small-text">Provjeri stavke i ukupni iznos ili spremi račun takav kakav je.</span>
+              <span class="small-text">Provjeri stavke i ukupni iznos ili spremi račun.</span>
               <div class="sum-warning-actions">
                 <button class="button button-primary" type="submit" name="accept_mismatch" value="1" id="accept-mismatch">Spremi svejedno</button>
                 <button class="button button-secondary" type="button" id="fix-mismatch">Ispravi</button>
