@@ -2,9 +2,14 @@
 """
 Pokretač aplikacije (Windows, Linux, macOS; samo standardna biblioteka).
 
+Aplikacija se pokreće iz vlastitog foldera ~/billing_me_softly_runtime
+(ili BMS_RUNTIME_DIR), ne iz foldera u koji je preuzeta (git clone / zip):
+svako pokretanje u taj folder kopira datoteke aplikacije koje su se
+promijenile (npr. nakon git pull). Podaci ostaju u ~/BillingMeSoftly.
+
 Prvo pokretanje (priprema okruženja, jednom):
-  - privatno Python okruženje u .venv/ pokraj aplikacije (ne dira sistemski
-    Python; na Linuxu sistemski pip ionako odbija instalaciju, PEP 668)
+  - privatno Python okruženje u <runtime>/.venv (ne dira sistemski Python;
+    na Linuxu sistemski pip ionako odbija instalaciju, PEP 668)
   - ovisnosti iz requirements.txt (ponovno samo kad se requirements.txt promijeni)
   - data direktorij (~/BillingMeSoftly ili BILLING_DATA_DIR) i GEMINI_API_KEY u .env
 
@@ -30,6 +35,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -49,7 +55,24 @@ READY_TIMEOUT_SECONDS = 60
 LOG_MAX_BYTES = 5 * 1024 * 1024
 
 IS_WINDOWS = os.name == "nt"
-APP_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+
+
+def _runtime_dir() -> Path:
+    override = os.environ.get("BMS_RUNTIME_DIR")
+    return Path(override).expanduser() if override else Path.home() / "billing_me_softly_runtime"
+
+
+# Aplikacija radi iz runtime foldera; SCRIPT_DIR je odakle je ovaj start.py
+# pokrenut (izvorni folder, ili sam runtime folder).
+APP_DIR = _runtime_dir()
+# Datoteke koje čine aplikaciju u runtime folderu (obavezne + pokretači, da se
+# aplikacija može pokretati i izravno iz runtime foldera).
+RUNTIME_REQUIRED_FILES = ("receipt_ocr.py", "config.py", "requirements.txt", "start.py")
+RUNTIME_OPTIONAL_FILES = ("start.bat", "start.sh", "start.command", "LICENSE")
+# Runtime folder pamti izvorni folder, pa start.py pokrenut iz runtime foldera
+# i dalje preuzima promjene (npr. nakon git pull u izvornom folderu).
+SOURCE_RECORD = APP_DIR / "source.txt"
 VENV_DIR = APP_DIR / ".venv"
 REQUIREMENTS = APP_DIR / "requirements.txt"
 REQUIREMENTS_STAMP = VENV_DIR / "requirements.sha256"
@@ -177,6 +200,66 @@ def prepare_environment() -> None:
     ensure_venv()
     ensure_requirements()
     ensure_api_key()
+
+
+# --- Runtime folder -----------------------------------------------------------
+
+def _is_app_folder(path: Path) -> bool:
+    return all((path / name).is_file() for name in RUNTIME_REQUIRED_FILES)
+
+
+def source_dir():
+    """Folder iz kojeg se kopira: onaj iz kojeg je start.py pokrenut, a kad je
+    pokrenut iz samog runtime foldera, zapamćeni izvorni folder (ako postoji)."""
+    if SCRIPT_DIR != APP_DIR.resolve():
+        return SCRIPT_DIR
+    try:
+        recorded = Path(SOURCE_RECORD.read_text(encoding="utf-8").strip())
+    except OSError:
+        return None
+    if recorded.resolve() != APP_DIR.resolve() and _is_app_folder(recorded):
+        return recorded
+    return None
+
+
+def _same_bytes(a: Path, b: Path) -> bool:
+    try:
+        if a.stat().st_size != b.stat().st_size:
+            return False
+        return a.read_bytes() == b.read_bytes()
+    except OSError:
+        return False
+
+
+def sync_runtime() -> list:
+    """Kopiraj promijenjene datoteke aplikacije u runtime folder. Vraća popis
+    kopiranih datoteka (prazan = ništa se nije promijenilo)."""
+    source = source_dir()
+    if source is None:
+        if not _is_app_folder(APP_DIR):
+            raise LauncherError(f"U {APP_DIR} nema aplikacije, a izvorni folder nije poznat. Pokreni start iz foldera aplikacije.")
+        return []
+    if not _is_app_folder(source):
+        missing = [name for name in RUNTIME_REQUIRED_FILES if not (source / name).is_file()]
+        raise LauncherError(f"U {source} nedostaje: {', '.join(missing)}.")
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    copied = []
+    for name in RUNTIME_REQUIRED_FILES + RUNTIME_OPTIONAL_FILES:
+        src, dst = source / name, APP_DIR / name
+        if not src.is_file() or _same_bytes(src, dst):
+            continue
+        # Preko privremene datoteke: prekinuto kopiranje ne ostavlja pola datoteke.
+        temp = dst.with_name(dst.name + ".tmp")
+        shutil.copy2(src, temp)
+        os.replace(temp, dst)
+        copied.append(name)
+    try:
+        recorded = SOURCE_RECORD.read_text(encoding="utf-8").strip()
+    except OSError:
+        recorded = ""
+    if recorded != str(source):
+        SOURCE_RECORD.write_text(str(source), encoding="utf-8")
+    return copied
 
 
 # --- Server ------------------------------------------------------------------
@@ -356,8 +439,16 @@ def main(argv=None) -> int:
     try:
         if state == "other":
             raise LauncherError(f"Port {port} već koristi drugi program. Pokreni s --port 5001 (ili postavi BMS_PORT).")
+        first_install = not _is_app_folder(APP_DIR)
+        copied = sync_runtime()
+        if first_install:
+            say(f"Aplikacija je instalirana u {APP_DIR}")
+        elif copied:
+            say(f"Nova verzija kopirana u {APP_DIR}: {', '.join(copied)}")
         if state == "ours":
             say(f"Aplikacija već radi: {url}{also_local}")
+            if copied and not first_install:
+                say("Nova verzija se primjenjuje nakon ponovnog pokretanja: start --stop, pa start.")
         else:
             prepare_environment()
             say("Pokrećem server u pozadini ...")
