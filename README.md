@@ -19,11 +19,13 @@
 - **Phone-friendly.** Responsive layout below 600 px with *Slikaj račun* (camera) and *Iz galerije* buttons, month cards instead of wide tables, and "Add to Home Screen" / PWA support (Android share target over HTTPS).
 - **Smaller uploads.** The browser shrinks photos to 50% of their width and height before sending (never below 750 px on the short side), after hashing the original so duplicate detection stays exact. Any failure falls back to sending the original.
 - **Free-tier friendly.** Up to 5 images go into a single Gemini request, because the free daily quota is counted per request, not per image. Requests are rate-limited and quota exhaustion is detected and reported.
-- **Review before saving.** Every parsed receipt opens in an edit form: fix items, categories and prices, rotate the image, flag warranty items, or discard it on the spot if it's unreadable or a duplicate (nothing is saved and the image is deleted). Already-saved receipts can be deleted the same way from their edit page. The form shows the automatic sum of items next to the total so mismatches are easy to spot (the CLI prints an explicit warning).
+- **Review before saving.** Every parsed receipt opens in an edit form: fix items, categories and prices, rotate the image, flag warranty items, or discard it on the spot if it's unreadable or a duplicate (nothing is saved and the image is deleted). Already-saved receipts can be deleted the same way from their edit page. Date, total and at least one item with description, category and price are required (marked with `*`). The form shows the sum of items next to the total, and if they don't match, saving stops with a warning such as *Σ 46,71 ≠ ukupno 46,19* and the choice to correct it or save anyway (the CLI prints an explicit warning).
 - **Duplicate detection.** Re-uploading (or re-importing from a OneDrive folder) the exact same photo is caught by content hash before it ever reaches Gemini — you're taken straight to the receipt that's already saved instead of burning API quota on it again.
+- **Your own categories.** A short wizard on first start sets up the expense categories (a recommended set of 19, a basic 8, or your own); they can be renamed, added, removed, reordered and re-described later, and saved receipts follow along.
 - **Manual entry.** Add a receipt without any image.
-- **Dashboard.** A monthly chart for the selected year that switches between the total, bars stacked by each month's top five categories, or a single category; a category-by-month table; filters (date range, amount range, item search, warranty); and a drill-down to the individual items behind any cell. The receipt list previews the first five items of each receipt.
+- **Dashboard.** A monthly chart for the selected year that switches between the total, bars stacked by each month's top five categories, or a single category; a category-by-month table; filters (date range with a calendar, amount range, item search, warranty); and a drill-down to the individual items behind any cell. The receipt list previews the first five items of each receipt.
 - **Robust batches.** One empty or corrupt image no longer fails the other images in the same upload.
+- **One-click start.** `start.bat` / `start.command` / `start.sh` set everything up on first use, then start the server in the background and open the browser.
 - **Portable data.** Everything lives in `~/BillingMeSoftly/` (`receipts.db` plus `uploads/`). Copy that folder to another machine, even Windows to Linux, and image paths are repaired automatically on the next start.
 
 | Review and edit a receipt | Drill down into a category |
@@ -83,7 +85,7 @@ Settings come from environment variables or from `~/BillingMeSoftly/.env` (real 
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model used for OCR |
 | `BILLING_DATA_DIR` | `~/BillingMeSoftly` | Where `receipts.db` and `uploads/` are stored |
 | `ONEDRIVE_IMPORT_DIR` | *(empty)* | Default network place for the folder import, used until another one is saved on the **Postavke** page |
-| `MOBILE_EXPORT_DIR` | *(empty)* | Existing folder for `Racuni.html`, a self-contained, phone-friendly export of all receipts. Refreshed after each upload or folder import is reviewed and by the **Izvoz** button (empty = off). Used until a folder and report name are saved on the **Postavke** page |
+| `MOBILE_EXPORT_DIR` | *(empty)* | Existing folder for `Racuni.html`, a self-contained HTML report of all receipts, readable on any device. Refreshed after each upload or folder import is reviewed and by the **Izvoz** button (empty = off). Used until a folder and report name are saved on the **Postavke** page |
 | `GEMINI_IMAGES_PER_REQUEST` | `5` | Images sent per Gemini request |
 | `GEMINI_REQUESTS_PER_MINUTE` | `2` | Client-side rate limit |
 | `MAX_UPLOAD_FILES` | `100` | Maximum files per upload |

@@ -67,7 +67,7 @@ Moze se postaviti kao prava environment varijabla (nacin se razlikuje po OS-u: `
 | `GEMINI_IMAGES_PER_REQUEST` | `5` | Koliko slika ide u jedan Gemini zahtjev (dnevna kvota broji zahtjeve, ne slike) |
 | `MAX_UPLOAD_FILES` | `100` | Maksimalan broj slika po jednom uploadu ili uvozu iz mreznog mjesta |
 | `ONEDRIVE_IMPORT_DIR` | *(prazno)* | Putanja do OneDrive foldera za grupni uvoz racuna (npr. `C:\Users\<ime>\OneDrive\...` na Windowsu, ili put do lokalno sinkroniziranog foldera na Linuxu/macOS) |
-| `MOBILE_EXPORT_DIR` | *(prazno)* | Postojeći folder za `Racuni.html`, HTML izvoz svih računa za čitanje na mobitelu. Osvježava se kad se pregleda zadnji račun iz učitavanja i na gumb **Izvoz** (prazno = isključeno). Vrijedi dok se folder i naziv izvještaja ne spreme u **Postavke → Mjesto za izvoz izvještaja** |
+| `MOBILE_EXPORT_DIR` | *(prazno)* | Postojeći folder za `Racuni.html`, HTML izvještaj svih računa za čitanje na bilo kojem uređaju. Osvježava se kad se pregleda zadnji račun iz učitavanja i na gumb **Izvoz** (prazno = isključeno). Vrijedi dok se folder i naziv izvještaja ne spreme u **Postavke → Mjesto za izvoz izvještaja** |
 | `BILLING_DATA_DIR` | `~/BillingMeSoftly` | Gdje se sprema `receipts.db` i `uploads/`; promijeni samo ako zadana lokacija u home folderu ne odgovara |
 
 ### Konfiguracijski parametri (`config.py`)
