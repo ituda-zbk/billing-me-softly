@@ -6855,7 +6855,7 @@ SETTINGS_TEMPLATE = (
           <p class="access-url"><a href="{{ access.url }}">{{ access.url }}</a></p>
           <p class="small-text" style="margin-bottom:0;">
             Ako se adresa ne otvori, vatrozid ovog računala vjerojatno blokira port {{ access.port }}:
-            dopusti Pythonu dolazne veze na privatnoj mreži (upute su u INSTALL.md, "Pristup s mobitela").
+            dopusti Pythonu dolazne veze na privatnoj mreži (upute su u INSTALL.md, "Access from a phone").
           </p>
         {% else %}
           <p class="small-text" style="margin:0;">

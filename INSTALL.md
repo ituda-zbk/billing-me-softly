@@ -1,141 +1,143 @@
-# Instalacija i pokretanje
+# Installation and running
 
-## Preduvjeti
+## Prerequisites
 
-- Linux, macOS ili Windows (OS-agnostic — iste naredbe posvuda)
+- Linux, macOS or Windows (OS-agnostic: the same commands everywhere)
 - Python 3.10+
-- Google Gemini API kljuc ([generativelanguage.googleapis.com](https://ai.google.dev/))
+- A Google Gemini API key ([generativelanguage.googleapis.com](https://ai.google.dev/))
 
-## Pokretac (preporuceno)
+The app's interface is in Croatian. Where this guide names a screen or button, the Croatian label is given as it appears in the app, with a translation in parentheses.
 
-Isti postupak na Windowsu, Linuxu i macOS-u; jedino se razlikuje datoteka na koju se klikne:
+## Launcher (recommended)
 
-- Windows: dvoklik na `start.bat`
-- macOS: dvoklik na `start.command`
-- Linux: `./start.sh` (prvo pokretanje doda *Billing me softly* u izbornik aplikacija, `~/.local/share/applications`, pa dalje dovoljan klik u izborniku)
-- bilo gdje: `python start.py` (na Linuxu/macOS `python3`)
+The steps are the same on Windows, Linux and macOS; only the file you click differs:
 
-Ako je aplikacija preuzeta kao ZIP (a ne `git clone`), sustav moze blokirati prvi dvoklik jer su datoteke s interneta: na Windowsu SmartScreen → **Vise informacija → Ipak pokreni**; na macOS-u jednom pokusaj otvoriti `start.command`, zatim **System Settings → Privacy & Security → Open Anyway**.
+- Windows: double-click `start.bat`
+- macOS: double-click `start.command`
+- Linux: `./start.sh` (the first run adds *Billing me softly* to the application menu, `~/.local/share/applications`, so after that a click in the menu is enough)
+- anywhere: `python start.py` (`python3` on Linux/macOS)
 
-Aplikacija se pokrece iz vlastitog foldera `~/billing_me_softly_runtime` (na Windowsu `C:\Users\<ime>\billing_me_softly_runtime`; promjena: `BMS_RUNTIME_DIR`), a ne iz foldera u koji je preuzeta: svako pokretanje u taj folder kopira datoteke aplikacije koje su se promijenile (npr. nakon `git pull`). U njega se kopiraju i pokretaci, pa se aplikacija moze pokretati i odande; tada promjene uzima iz zapamcenog izvornog foldera (`source.txt`). Podaci ostaju u `~/BillingMeSoftly`.
+If the app was downloaded as a ZIP (not with `git clone`), the system may block the first double-click because the files came from the internet: on Windows, SmartScreen → **More info → Run anyway**; on macOS, try to open `start.command` once, then **System Settings → Privacy & Security → Open Anyway**.
 
-Prvo pokretanje stavi na radnu povrsinu precac **Billing me softly** s ikonom aplikacije (Windows `.lnk`, macOS `.command`, Linux `.desktop`), samo jednom: obrisani precac se ne vraca (oznaka `desktop-shortcut.done` u runtime folderu; obrisi je za novi precac).
+The app runs from its own folder, `~/billing_me_softly_runtime` (on Windows `C:\Users\<name>\billing_me_softly_runtime`; change it with `BMS_RUNTIME_DIR`), not from the folder it was downloaded to: every start copies the app files that have changed (e.g. after `git pull`) into that folder. The launchers are copied there too, so the app can also be started from there; it then takes changes from the remembered source folder (`source.txt`). Data stays in `~/BillingMeSoftly`.
 
-Prvo pokretanje pripremi okruzenje: privatno Python okruzenje u `~/billing_me_softly_runtime/.venv` (sistemski Python ostaje netaknut; na Debianu/Ubuntuu treba paket `python3-venv`), ovisnosti iz `requirements.txt`, data direktorij i `GEMINI_API_KEY` (pita jednom, sprema u `~/BillingMeSoftly/.env`). Svako pokretanje zatim pokrene server u pozadini (prozor se moze zatvoriti) i otvori aplikaciju u pregledniku na mreznoj adresi racunala (npr. `http://192.168.1.21:5000/`, ista adresa radi i s mobitela u istoj mrezi); bez mreze (ili s `--host 127.0.0.1`) na `http://localhost:5000/`. Ako aplikacija vec radi, samo otvori preglednik.
+The first run puts a **Billing me softly** shortcut with the app icon on the desktop (Windows `.lnk`, macOS `.command`, Linux `.desktop`), only once: a deleted shortcut is not recreated (marker `desktop-shortcut.done` in the runtime folder; delete it to get a new shortcut).
 
-| Naredba | Opis |
+The first run sets up the environment: a private Python environment in `~/billing_me_softly_runtime/.venv` (the system Python is left untouched; on Debian/Ubuntu this needs the `python3-venv` package), the dependencies from `requirements.txt`, the data directory and `GEMINI_API_KEY` (asked once, saved to `~/BillingMeSoftly/.env`). Every run then starts the server in the background (the window can be closed) and opens the app in the browser at the computer's network address (e.g. `http://192.168.1.21:5000/`; the same address works from a phone on the same network); without a network (or with `--host 127.0.0.1`) at `http://localhost:5000/`. If the app is already running, it only opens the browser.
+
+| Command | Description |
 |--------|------|
-| `python start.py --stop` | Zaustavi server pokrenut pokretacem |
-| `python start.py --status` | Radi li server |
-| `python start.py --no-browser` | Pokreni bez otvaranja preglednika |
-| `python start.py --port 5001` | Drugi port; trajno: `BMS_PORT=5001` u okruzenju ili `.env` |
-| `python start.py --host 127.0.0.1` | Samo ovo racunalo (bez pristupa s mobitela); trajno: `BMS_HOST` |
+| `python start.py --stop` | Stop the server started by the launcher |
+| `python start.py --status` | Check whether the server is running |
+| `python start.py --no-browser` | Start without opening the browser |
+| `python start.py --port 5001` | Use another port; permanently: `BMS_PORT=5001` in the environment or `.env` |
+| `python start.py --host 127.0.0.1` | This computer only (no access from a phone); permanently: `BMS_HOST` |
 
-Ako port 5000 koristi drugi program (na macOS-u ga drzi AirPlay Receiver), pokretac uzme prvi slobodni port (5001, 5002, ...) i zapamti ga kao `BMS_PORT` u `~/BillingMeSoftly/.env`, pa adresa ostaje ista. Izricito zadan port (`--port` ili prava env varijabla `BMS_PORT`) se ne mijenja.
+If port 5000 is used by another program (on macOS, AirPlay Receiver holds it), the launcher takes the first free port (5001, 5002, ...) and remembers it as `BMS_PORT` in `~/BillingMeSoftly/.env`, so the address stays the same. An explicitly given port (`--port` or a real `BMS_PORT` environment variable) is never changed.
 
-Log servera: `~/BillingMeSoftly/logs/server.log` (iznad 5 MB se premjesti u `server.log.1`). Nakon `git pull` zaustavi server (`--stop`) i pokreni ponovno; ovisnosti se ponovno instaliraju samo ako se `requirements.txt` promijenio.
+Server log: `~/BillingMeSoftly/logs/server.log` (above 5 MB it is moved to `server.log.1`). After `git pull`, stop the server (`--stop`) and start it again; dependencies are reinstalled only if `requirements.txt` has changed.
 
-### Pristup s mobitela
+### Access from a phone
 
-Adresu za mobitel, tablet ili drugo racunalo u istoj mrezi ispise pokretac, a pise i u aplikaciji pod **Postavke → Pristup s drugih uredaja**. Ako se na mobitelu ne otvori, vatrozid racunala blokira port:
+The address for a phone, tablet or another computer on the same network is printed by the launcher and is also shown in the app under **Postavke → Pristup s drugih uređaja** (Settings → Access from other devices). If it doesn't open on the phone, the computer's firewall is blocking the port:
 
-- **Windows:** kad Windows pita smije li Python komunicirati na mrezama, dopusti **privatne mreze**, a Wi-Fi mreza mora biti postavljena kao *privatna* (Postavke → Mreza i internet → Wi-Fi → mreza → Vrsta mreznog profila). Ako je pitanje odbijeno: *Sigurnost sustava Windows → Vatrozid i zastita mreze → Dopusti aplikaciju kroz vatrozid* → `python.exe` iz `billing_me_softly_runtime\.venv`.
-- **macOS:** ako je vatrozid ukljucen, dopusti Pythonu dolazne veze kad pita (System Settings → Network → Firewall → Options).
-- **Linux:** `ufw`: `sudo ufw allow 5000/tcp`; `firewalld`: `sudo firewall-cmd --add-port=5000/tcp --permanent && sudo firewall-cmd --reload` (s vlastitim portom ako nije 5000).
+- **Windows:** when Windows asks whether Python may communicate on networks, allow **private networks**, and the Wi-Fi network must be set as *private* (Settings → Network & internet → Wi-Fi → the network → Network profile type). If the prompt was declined: *Windows Security → Firewall & network protection → Allow an app through firewall* → `python.exe` from `billing_me_softly_runtime\.venv`.
+- **macOS:** if the firewall is on, allow Python incoming connections when asked (System Settings → Network → Firewall → Options).
+- **Linux:** `ufw`: `sudo ufw allow 5000/tcp`; `firewalld`: `sudo firewall-cmd --add-port=5000/tcp --permanent && sudo firewall-cmd --reload` (with your own port if it isn't 5000).
 
-## Postavljanje okruzenja bez pokretaca (jednom, po racunalu)
+## Setting up the environment without the launcher (once per computer)
 
 ```bash
 python bootstrap.py
 ```
 
-Ovo:
-- kreira data direktorij u Users home folderu (`~/BillingMeSoftly/` — na Windowsu `C:\Users\<ime>\BillingMeSoftly\`, na Linuxu/macOS `~/BillingMeSoftly/`) (`uploads/` poddirektorij aplikacija kreira sama po potrebi)
-- instalira ovisnosti iz `requirements.txt`
-- ako `GEMINI_API_KEY` nije vec postavljen (ni kao env varijabla ni u `.env`), pita za njega i sprema ga u `~/BillingMeSoftly/.env`
+This:
+- creates the data directory in the user's home folder (`~/BillingMeSoftly/`: on Windows `C:\Users\<name>\BillingMeSoftly\`, on Linux/macOS `~/BillingMeSoftly/`) (the app creates the `uploads/` subdirectory itself when needed)
+- installs the dependencies from `requirements.txt`
+- if `GEMINI_API_KEY` is not set yet (neither as an environment variable nor in `.env`), asks for it and saves it to `~/BillingMeSoftly/.env`
 
-Direktorij se moze promijeniti postavljanjem `BILLING_DATA_DIR` prije pokretanja `bootstrap.py`/`receipt_ocr.py`.
+The directory can be changed by setting `BILLING_DATA_DIR` before running `bootstrap.py`/`receipt_ocr.py`.
 
-### Rucna instalacija ovisnosti (alternativa)
+### Installing dependencies manually (alternative)
 
 ```bash
 pip install -r requirements.txt
 ```
 
-## Konfiguracija
+## Configuration
 
-### Obavezne varijable okruzenja
+### Required environment variables
 
-| Varijabla | Opis |
+| Variable | Description |
 |-----------|------|
-| `GEMINI_API_KEY` | API kljuc za Google Gemini Vision |
+| `GEMINI_API_KEY` | API key for Google Gemini Vision |
 
-Moze se postaviti kao prava environment varijabla (nacin se razlikuje po OS-u: `export` u `~/.bashrc` na Linuxu/macOS, `setx` / System Properties na Windowsu), ili jednostavnije — jednom, na isti nacin na oba OS-a — upisati u `~/BillingMeSoftly/.env` (to radi `bootstrap.py` automatski). Prava environment varijabla uvijek ima prednost pred `.env` datotekom.
+It can be set as a real environment variable (the method differs by OS: `export` in `~/.bashrc` on Linux/macOS, `setx` / System Properties on Windows), or, more simply and the same way on every OS, written once into `~/BillingMeSoftly/.env` (`bootstrap.py` does this automatically). A real environment variable always takes precedence over the `.env` file.
 
-### Opcionalne varijable okruzenja
+### Optional environment variables
 
-| Varijabla | Zadana vrijednost | Opis |
+| Variable | Default | Description |
 |-----------|-------------------|------|
-| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model za OCR parsiranje |
-| `GEMINI_MAX_PARALLEL` | `1` | Broj paralelnih poziva prema Gemini API-ju (defaultno sekvencijalna obrada) |
-| `GEMINI_REQUESTS_PER_MINUTE` | `2` | Maksimalan broj zahtjeva po minuti (sliding window, 60 s) |
-| `GEMINI_MAX_429_RETRIES` | `4` | Broj ponovnih pokusaja kod rate limita (429) |
-| `GEMINI_IMAGES_PER_REQUEST` | `5` | Koliko slika ide u jedan Gemini zahtjev (dnevna kvota broji zahtjeve, ne slike) |
-| `MAX_UPLOAD_FILES` | `100` | Maksimalan broj slika po jednom uploadu ili uvozu iz zajednickog mjesta |
-| `ONEDRIVE_IMPORT_DIR` | *(prazno)* | Putanja do OneDrive foldera za grupni uvoz racuna (npr. `C:\Users\<ime>\OneDrive\...` na Windowsu, ili put do lokalno sinkroniziranog foldera na Linuxu/macOS); vrijedi dok se u **Postavke → Zajednicko mjesto za uvoz** ne spremi drugo |
-| `MOBILE_EXPORT_DIR` | *(prazno)* | Postojeći folder za `Racuni.html`, HTML izvještaj svih računa za čitanje na bilo kojem uređaju. Osvježava se kad se pregleda zadnji račun iz učitavanja i na gumb **Izvoz** (prazno = isključeno). Vrijedi dok se folder i naziv izvještaja ne spreme u **Postavke → Mjesto za izvoz izvještaja** |
-| `BILLING_DATA_DIR` | `~/BillingMeSoftly` | Gdje se sprema `receipts.db` i `uploads/`; promijeni samo ako zadana lokacija u home folderu ne odgovara |
-| `BMS_PORT` | `5000` | Port na kojem pokretac (`start.py`) pokrece server |
-| `BMS_HOST` | `0.0.0.0` | Adresa na kojoj server pokretaca slusa; `127.0.0.1` = samo ovo racunalo (bez pristupa s mobitela) |
-| `BMS_RUNTIME_DIR` | `~/billing_me_softly_runtime` | Folder u koji pokretac kopira aplikaciju i iz kojeg je pokrece (samo prava env varijabla, ne `.env`) |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model used for OCR parsing |
+| `GEMINI_MAX_PARALLEL` | `1` | Number of parallel calls to the Gemini API (sequential processing by default) |
+| `GEMINI_REQUESTS_PER_MINUTE` | `2` | Maximum number of requests per minute (sliding window, 60 s) |
+| `GEMINI_MAX_429_RETRIES` | `4` | Number of retries on a rate limit (429) |
+| `GEMINI_IMAGES_PER_REQUEST` | `5` | How many images go into one Gemini request (the daily quota counts requests, not images) |
+| `MAX_UPLOAD_FILES` | `100` | Maximum number of images per upload or per import from the shared location |
+| `ONEDRIVE_IMPORT_DIR` | *(empty)* | Path to a OneDrive folder for bulk receipt import (e.g. `C:\Users\<name>\OneDrive\...` on Windows, or the path to a locally synced folder on Linux/macOS); applies until something else is saved under **Postavke → Zajedničko mjesto za uvoz** (Settings → Shared import location) |
+| `MOBILE_EXPORT_DIR` | *(empty)* | An existing folder for `Racuni.html`, an HTML report of all receipts that can be read on any device. It is refreshed when the last receipt of an upload has been reviewed and by the **Izvoz** (Export) button (empty = off). Applies until a folder and report name are saved under **Postavke → Mjesto za izvoz izvještaja** (Settings → Report export location) |
+| `BILLING_DATA_DIR` | `~/BillingMeSoftly` | Where `receipts.db` and `uploads/` are stored; change it only if the default location in the home folder doesn't suit you |
+| `BMS_PORT` | `5000` | Port on which the launcher (`start.py`) starts the server |
+| `BMS_HOST` | `0.0.0.0` | Address the launcher's server listens on; `127.0.0.1` = this computer only (no access from a phone) |
+| `BMS_RUNTIME_DIR` | `~/billing_me_softly_runtime` | Folder the launcher copies the app into and runs it from (real environment variable only, not `.env`) |
 
-### Konfiguracijski parametri (`config.py`)
+### Configuration parameters (`config.py`)
 
-| Parametar | Zadana vrijednost | Opis |
+| Parameter | Default | Description |
 |-----------|-------------------|------|
-| `MAX_NEW_TOKENS` | `32768` | Gornja granica tokena koje Gemini generira u jednom odgovoru (stvarni limit: 8192 za jednu sliku, 4000 po slici za batch) |
-| `TOTAL_TOLERANCE` | `0.05` | Dopustena razlika (EUR) izmedu zbroja stavki i ukupnog iznosa |
-| `DEFAULT_RESIZE_MAX` | `(800, 1800)` | Maksimalna sirina i visina slike za pohranu (primjenjuje se kad se racun spremi) |
-| `CLIENT_RESIZE_FACTOR` | `0.50` | Preglednik prije slanja smanjuje sliku na ovaj udio sirine i visine |
-| `CLIENT_RESIZE_MIN_SHORT_SIDE` | `750` | Kraca stranica smanjene slike ne ide ispod ovoga (px) |
-| `DEFAULT_LANG` | `hrv` | Zadani jezik za OCR |
+| `MAX_NEW_TOKENS` | `32768` | Upper limit on the tokens Gemini generates in one reply (actual limit: 8192 for a single image, 4000 per image for a batch) |
+| `TOTAL_TOLERANCE` | `0.05` | Allowed difference (EUR) between the sum of the items and the total |
+| `DEFAULT_RESIZE_MAX` | `(800, 1800)` | Maximum width and height of a stored image (applied when the receipt is saved) |
+| `CLIENT_RESIZE_FACTOR` | `0.50` | Before uploading, the browser shrinks the image to this fraction of its width and height |
+| `CLIENT_RESIZE_MIN_SHORT_SIDE` | `750` | The short side of the shrunk image never goes below this (px) |
+| `DEFAULT_LANG` | `hrv` | Default OCR language |
 
-## Pokretanje
+## Running
 
-### Web server (primarni nacin koristenja)
+### Web server (the main way to use the app)
 
 ```bash
 python receipt_ocr.py --serve --host 0.0.0.0 --port 5000
 ```
 
-(Na Windowsu koristi `python`, na Linuxu/macOS obicno `python3` — ovisno o instalaciji.)
+(Use `python` on Windows, usually `python3` on Linux/macOS, depending on the installation.)
 
-Aplikacija je dostupna na `http://localhost:5000`. Kod uploada vise slika odjednom (Browse ili OneDrive uvoz), obrada se odvija u pozadini — preglednik odmah preusmjeri na stranicu uzivo statusa (`/batch/<id>`) koja prikazuje napredak po svakoj slici (na cekanju / obraduje se / gotovo / greska) i sama nastavlja na formu za pregled cim je batch gotov.
+The app is available at `http://localhost:5000`. When several images are uploaded at once (Browse or OneDrive import), processing runs in the background: the browser immediately redirects to a live status page (`/batch/<id>`) that shows progress for each image (waiting / processing / done / error) and moves on to the review form by itself as soon as the batch is finished.
 
-### Obrada pojedinacne slike (CLI)
+### Processing a single image (CLI)
 
 ```bash
-python receipt_ocr.py /putanja/do/slike.jpg
+python receipt_ocr.py /path/to/image.jpg
 ```
 
-### Sve CLI opcije
+### All CLI options
 
 ```bash
 python receipt_ocr.py --help
 ```
 
-| Opcija | Opis |
+| Option | Description |
 |--------|------|
-| `image_path` | Putanja do slike racuna (za CLI obradu) |
-| `--lang` | Jezik racuna (zadano: `hrv`) |
-| `--db-path` | Putanja do SQLite baze (zadano: `~/BillingMeSoftly/receipts.db`) |
-| `--serve` | Pokreni web server |
-| `--host` | Adresa za web server (zadano: `0.0.0.0`) |
-| `--port` | Port za web server (zadano: `5000`) |
+| `image_path` | Path to a receipt image (for CLI processing) |
+| `--lang` | Receipt language (default: `hrv`) |
+| `--db-path` | Path to the SQLite database (default: `~/BillingMeSoftly/receipts.db`) |
+| `--serve` | Start the web server |
+| `--host` | Web server address (default: `0.0.0.0`) |
+| `--port` | Web server port (default: `5000`) |
 
-### Pokretanje u pozadini
+### Running in the background
 
-Najjednostavnije je pokretacem (vidi [Pokretac](#pokretac-preporuceno)): server radi u pozadini, a `python start.py --stop` ga zaustavlja. Bez pokretaca:
+The simplest way is the launcher (see [Launcher](#launcher-recommended)): the server runs in the background and `python start.py --stop` stops it. Without the launcher:
 
 Linux/macOS (tmux):
 
@@ -143,28 +145,28 @@ Linux/macOS (tmux):
 tmux new-session -d -s services "python3 receipt_ocr.py --serve"
 ```
 
-Windows (PowerShell, u pozadini):
+Windows (PowerShell, in the background):
 
 ```powershell
 Start-Process python -ArgumentList "receipt_ocr.py --serve" -WindowStyle Hidden
 ```
 
-## Baza podataka i podaci
+## Database and data
 
-SQLite baza (`receipts.db`) i `uploads/` se automatski kreiraju pri prvom pokretanju, u `~/BillingMeSoftly/` (odn. `BILLING_DATA_DIR` ako je postavljen). Nije potrebna nikakva rucna inicijalizacija.
+The SQLite database (`receipts.db`) and `uploads/` are created automatically on first start, in `~/BillingMeSoftly/` (or `BILLING_DATA_DIR` if set). No manual initialisation is needed.
 
-### Prijenos podataka na drugo racunalo / drugi OS
+### Moving data to another computer / another OS
 
-Za premjestanje (npr. Linux -> Windows) kopiraj `receipts.db` i cijeli `uploads/` folder zajedno u data direktorij novog racunala (`~/BillingMeSoftly/`). Baza pamti apsolutne putanje slika sa starog racunala, ali aplikacija pri svakom pokretanju automatski popravi putanje: za svaki racun ciju sliku ne nalazi na zapisanoj putanji potrazi datoteku istog imena u `uploads/` i prepise putanju. Nije potrebna nikakva rucna intervencija — samo se pobrini da se kopiraju i baza i sve slike.
+To move (e.g. Linux → Windows), copy `receipts.db` and the whole `uploads/` folder together into the new computer's data directory (`~/BillingMeSoftly/`). The database remembers the absolute image paths from the old computer, but the app repairs them automatically on every start: for each receipt whose image isn't found at the stored path, it looks for a file with the same name in `uploads/` and rewrites the path. No manual work is needed; just make sure both the database and all the images are copied.
 
-### Neispravne slike
+### Broken images
 
-Ako neka uploadana slika stigne prazna ili ostecena (npr. 0 bajtova), aplikacija ju preskoci uz jasnu poruku za tu jednu sliku — ostale slike iz istog uploada se normalno obrade.
+If an uploaded image arrives empty or damaged (e.g. 0 bytes), the app skips it with a clear message for that one image; the other images from the same upload are processed normally.
 
-### Nadogradnja sa starije verzije
+### Upgrading from an older version
 
-Ako su na ovom racunalu vec postojali `receipts.db`/`uploads/` u korijenu repozitorija (stariji nacin rada, prije ovog OS-agnostic azuriranja), aplikacija ih pri prvom sljedecem pokretanju automatski premjesti u `~/BillingMeSoftly/` — jednokratno, bez gubitka podataka.
+If `receipts.db`/`uploads/` already existed in the repository root on this computer (the older way of working, before the OS-agnostic update), the app moves them to `~/BillingMeSoftly/` automatically on the next start: once, without losing data.
 
-## Podrzani formati slika
+## Supported image formats
 
-PNG, JPG, JPEG, WebP, HEIC, TIF, TIFF — automatski se konvertiraju u format kompatibilan s Gemini API-jem. HEIC podrska dolazi iz `pillow-heif` (instaliran preko `requirements.txt`).
+PNG, JPG, JPEG, WebP, HEIC, TIF, TIFF: converted automatically to a format compatible with the Gemini API. HEIC support comes from `pillow-heif` (installed via `requirements.txt`).
