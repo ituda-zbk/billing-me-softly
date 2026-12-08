@@ -4016,6 +4016,25 @@ MOBILE_HEAD = """
         navigator.serviceWorker.register('{{ url_for('service_worker') }}').catch(function () {});
       }
       window.BMS_RESIZE = { factor: {{ client_resize_factor }}, minShortSide: {{ client_resize_min_short_side }} };
+      // Zaglavlje na vrhu (vidi BASE_STYLE): nakon listanja postaje niže (html.is-scrolled).
+      // Prag s histerezom, i samo kad je stranica dovoljno duga: niža traka skraćuje
+      // stranicu, pa bi se na jedva duljoj stranici klasa palila i gasila u krug.
+      (function () {
+        var root = document.documentElement;
+        function update() {
+          var bar = document.querySelector('.topbar');
+          var y = window.scrollY || 0;
+          var room = root.scrollHeight - window.innerHeight;
+          var on = root.classList.contains('is-scrolled');
+          if (!on && y > 60 && room > 160) root.classList.add('is-scrolled');
+          else if (on && y < 8) root.classList.remove('is-scrolled');
+          if (bar) root.style.setProperty('--topbar-h', Math.round(bar.getBoundingClientRect().height) + 'px');
+        }
+        window.addEventListener('scroll', update, { passive: true });
+        window.addEventListener('resize', update);
+        window.addEventListener('pageshow', update);
+        document.addEventListener('DOMContentLoaded', update);
+      })();
     </script>"""
 
 
@@ -5046,6 +5065,38 @@ BASE_STYLE = """
   tbody tr:last-child td, tbody tr:last-child th { border-bottom: 0; }
   .warranty-pill { border-radius: 999px; padding: 0.1rem 0.55rem; font-family: var(--font-body); font-weight: 600; letter-spacing: 0; text-transform: none; font-size: 0.72rem; }
   .warranty-no { opacity: 0.55; }
+
+  /* --- Zaglavlje ostaje na vrhu pri listanju (sve stranice) ---
+     Nakon malo listanja (html.is-scrolled, skripta u MOBILE_HEAD) traka postaje niža,
+     bez podnaslova i s manjim logom, i baca sjenu (drop-shadow prati i poderani rub).
+     --topbar-h mjeri skripta: sidra (#uvoz, #categories-section) i fokus ne završe ispod trake.
+     z-index 40: iznad kalendara (30), ispod oblačića kategorija (50) i prekrivnog sloja (100). */
+  html { scroll-padding-top: calc(var(--topbar-h, 80px) + 0.75rem); }
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    transition: padding 0.2s ease, filter 0.2s ease;
+  }
+  .topbar-logo { transition: width 0.2s ease, height 0.2s ease; }
+  html.is-scrolled .topbar {
+    padding-top: max(0.45rem, env(safe-area-inset-top));
+    padding-bottom: 0.75rem;
+    filter: drop-shadow(0 4px 10px rgba(28, 38, 32, 0.22));
+  }
+  html.is-scrolled .topbar-subtitle { display: none; }
+  html.is-scrolled .topbar-logo { width: 34px; height: 34px; }
+  /* Tablet / usko okno: traka ostaje u jednom redu, inače bi stalno zauzimala ~130 px */
+  @media (max-width: 768px) {
+    .topbar { flex-direction: row; align-items: center; }
+  }
+  /* Mobitel položen: premalo visine za stalnu traku */
+  @media (max-height: 500px) {
+    .topbar { position: relative; }
+  }
+  @media print {
+    .topbar { position: static; filter: none; }
+  }
 
 """
 
