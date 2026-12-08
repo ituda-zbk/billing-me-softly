@@ -6250,7 +6250,7 @@ INDEX_TEMPLATE = (
         </tbody>
       </table>
     {% else %}
-      <p class="empty">Još nema obrađenih računa. Pokreni OCR kako bi se ovdje pojavili.</p>
+      <p class="empty">Još nema obrađenih računa. Učitaj novi kako bi se ovdje pojavili.</p>
     {% endif %}
     </div>
 """
