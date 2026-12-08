@@ -1990,6 +1990,7 @@ def _create_batch(
     prikazuju se odvojeno na /batch/<id> (vidi BATCH_STATUS_TEMPLATE), nisu dio
     `jobs`/`files` liste pa ne ometaju idx-adresiranje u on_status callbacku."""
     _cleanup_expired_batches()
+    _claim_import_sources([source for _path, source, _hash in jobs if source])
     batch_id = uuid4().hex
     files = [
         {"idx": idx, "name": os.path.basename(path), "status": "queued", "error": None}
@@ -2095,8 +2096,10 @@ def _remove_unprocessed_uploads(
     učitavanje s mobitela/PC-a treba ponoviti. Pazi na HEIC/TIFF -> .jpg
     konverziju u ensure_gemini_compatible_image(): briše se i ta varijanta."""
     kept = {os.path.abspath(entry.get("image_path") or "") for entry in processed_entries}
-    for temp_path, _source, _hash in jobs:
+    for temp_path, source, _hash in jobs:
         candidates = {os.path.abspath(temp_path), os.path.abspath(os.path.splitext(temp_path)[0] + ".jpg")}
+        if source and not candidates & kept:
+            _release_import_source(source)  # izvornik ostaje i opet se broji kao nov
         for path in candidates - kept:
             if os.path.dirname(path) == os.path.abspath(UPLOAD_DIR):
                 _safe_remove(
@@ -2476,6 +2479,8 @@ def _delete_onedrive_source(source_path: str) -> None:
     """
     if not source_path:
         return
+    _release_import_source(source_path)
+    _invalidate_import_listing()
     if source_path.startswith(ONEDRIVE_SOURCE_PREFIX):
         item_id = source_path[len(ONEDRIVE_SOURCE_PREFIX):]
         try:
@@ -2494,6 +2499,115 @@ def _delete_onedrive_source(source_path: str) -> None:
         f"Obrisan originalni OneDrive fajl: {abs_source}",
         f"Ne mogu obrisati izvorni OneDrive fajl '{abs_source}'",
     )
+
+
+# --- Broj novih slika na zajedničkom mjestu (značka na gumbu za uvoz) ---
+# Izvornik se briše čim je račun spremljen, odbačen ili preskočen kao duplikat, pa
+# je svaka slika koja je još na izvoru neuvezena. Slike čiji je uvoz u tijeku
+# (obrada ili pregled) još su na izvoru: one su "zauzete" i ne broje se, sve dok
+# ih _delete_onedrive_source() ne obriše ili obrada ne padne (tada su opet nove).
+# Zauzeće istječe kao i batch (_BATCH_TTL_SECONDS), za napušteni pregled.
+_import_claims: Dict[str, float] = {}
+_import_claims_lock = threading.Lock()
+# Popis izvora kratko se pamti da više kartica/uređaja ne zove Graph za svaki upit.
+_IMPORT_LISTING_TTL = {"local": 10, "onedrive": 30}
+_IMPORT_POLL_SECONDS = {"local": 15, "onedrive": 60}
+_import_listing_cache: Dict[str, Any] = {"key": None, "at": 0.0, "result": None}
+_import_listing_lock = threading.Lock()
+
+
+def _import_source_key(source: str) -> str:
+    return source if source.startswith(ONEDRIVE_SOURCE_PREFIX) else os.path.abspath(source)
+
+
+def _claim_import_sources(sources: List[str]) -> None:
+    expires = time.time() + _BATCH_TTL_SECONDS
+    with _import_claims_lock:
+        for source in sources:
+            _import_claims[_import_source_key(source)] = expires
+
+
+def _release_import_source(source: str) -> None:
+    with _import_claims_lock:
+        _import_claims.pop(_import_source_key(source), None)
+
+
+def _claimed_import_sources() -> set:
+    now = time.time()
+    with _import_claims_lock:
+        for key in [key for key, expires in _import_claims.items() if expires <= now]:
+            del _import_claims[key]
+        return set(_import_claims)
+
+
+def _invalidate_import_listing() -> None:
+    with _import_listing_lock:
+        _import_listing_cache["key"] = None
+
+
+def import_source_setup_message(network: dict) -> Optional[str]:
+    """Zašto zajedničko mjesto još nije postavljeno, ili None ako jest.
+    Samo lokalne postavke, bez mreže, pa se smije zvati pri svakom prikazu početne."""
+    if network["mode"] == "onedrive":
+        if not onedrive_is_connected():
+            return "OneDrive nije spojen"
+        if not network["onedrive"].get("folder_id"):
+            return "Odaberi OneDrive mapu"
+        return None
+    if not to_local_path(network["local_path"] or ONEDRIVE_IMPORT_DIR or ""):
+        return "Odaberi folder ili OneDrive mapu"
+    return None
+
+
+def _list_import_source(network: dict) -> dict:
+    """Ključevi slika na izvoru (isti oblik kao source_path uvoza), ili razlog nedostupnosti."""
+    if network["mode"] == "onedrive":
+        try:
+            images = onedrive_list_images(network["onedrive"]["folder_id"])
+        except OneDriveError as exc:
+            return {"state": "unavailable", "message": str(exc)}
+        return {"state": "ok", "keys": [ONEDRIVE_SOURCE_PREFIX + item["id"] for item in images]}
+    folder = os.path.abspath(to_local_path(network["local_path"] or ONEDRIVE_IMPORT_DIR or ""))
+    try:
+        with os.scandir(folder) as entries:
+            keys = [
+                os.path.abspath(entry.path) for entry in entries
+                if entry.is_file() and os.path.splitext(entry.name)[1].lower() in _ONEDRIVE_IMPORTABLE_EXTS
+            ]
+    except OSError:
+        return {"state": "unavailable", "message": "Folder nije dostupan"}
+    return {"state": "ok", "keys": keys}
+
+
+def import_source_status() -> dict:
+    """Stanje za značku na gumbu "Učitaj slike računa iz zajedničkog mjesta":
+    {"state": "ok" | "not_configured" | "unavailable", "count", "message", "poll_seconds"}.
+    Ne vraća putanju ni imena datoteka."""
+    network = load_network_settings()
+    mode = network["mode"]
+    status: Dict[str, Any] = {"state": "ok", "count": 0, "message": "", "poll_seconds": _IMPORT_POLL_SECONDS[mode]}
+    setup_message = import_source_setup_message(network)
+    if setup_message:
+        status.update(state="not_configured", message=setup_message)
+        return status
+    cache_key = json.dumps(network, sort_keys=True)
+    now = time.time()
+    with _import_listing_lock:
+        cached = _import_listing_cache
+        if cached["key"] == cache_key and now - cached["at"] < _IMPORT_LISTING_TTL[mode]:
+            listing = cached["result"]
+        else:
+            listing = None
+    if listing is None:
+        listing = _list_import_source(network)
+        with _import_listing_lock:
+            _import_listing_cache.update(key=cache_key, at=time.time(), result=listing)
+    if listing["state"] != "ok":
+        status.update(state="unavailable", message=listing["message"])
+        return status
+    claimed = _claimed_import_sources()
+    status["count"] = sum(1 for key in listing["keys"] if key not in claimed)
+    return status
 
 
 def batch_failure_message(batch_errors: List[str], image_count: int, stored_verb: str) -> str:
@@ -2887,6 +3001,8 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
         return render_template_string(
             INDEX_TEMPLATE,
             import_source_hint=import_source_hint,
+            # Nepostavljeno mjesto: gumb vodi u Postavke umjesto u uvoz koji ne može uspjeti.
+            import_setup_message=import_source_setup_message(network),
             year_chart=build_year_chart(monthly_totals, category_summary),
             dashboard=dashboard,
             money=format_money,
@@ -3062,6 +3178,14 @@ def create_app(db_path: str, default_lang: str, bind_host: Optional[str] = None)
         return _start_batch_or_redirect(
             upload_jobs, duplicate_notices, default_lang, "preuzeto"
         )
+
+    @app.route("/import_source/status.json", methods=["GET"])
+    def import_source_status_json():
+        """Broj novih slika na zajedničkom mjestu; početna ga dohvaća nakon učitavanja
+        i ponovno svakih poll_seconds dok je kartica vidljiva."""
+        response = jsonify(import_source_status())
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.route("/import_onedrive", methods=["POST"])
     def import_onedrive() -> str:
@@ -5433,6 +5557,15 @@ INDEX_TEMPLATE = (
   .mobile-card { border-color: rgba(201, 210, 194, 0.7); border-left: 3px solid var(--success); border-radius: var(--radius); box-shadow: var(--shadow); }
   td a.button.button-secondary.button-sm { border: 1px solid var(--border); background: var(--paper-card); color: var(--ink); }
   td a.button.button-secondary.button-sm:hover { border-color: var(--ink-soft); background: var(--ledger-stripe); }
+
+  /* Zajedničko mjesto: značka s brojem novih slika, napomena ispod gumba */
+  .import-actions { align-items: flex-start; }  /* napomena ispod gumba ne smije pomaknuti ostale gumbe */
+  .import-source-form { display: flex; flex-direction: column; align-items: flex-start; gap: 0.25rem; margin: 0; }
+  a.capture-button { text-decoration: none; }
+  .import-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 1.4rem; height: 1.4rem; padding: 0 0.4rem; margin-left: 0.5rem; border-radius: 999px; background: var(--stamp); color: #fff; font-family: var(--font-display); font-size: 0.75rem; font-weight: 700; line-height: 1; vertical-align: middle; }
+  .import-badge[hidden], .import-note[hidden] { display: none; }
+  .button.button-secondary.has-new, .capture-button.capture-secondary.has-new { border-color: var(--stamp); }
+  .import-note { font-size: 0.78rem; font-weight: 500; color: var(--ink-soft); }
 </style>
   </head>
   <body>
@@ -5491,12 +5624,21 @@ INDEX_TEMPLATE = (
             <input class="visually-hidden" type="file" name="image" accept="{{ image_accept }}" multiple />
           </label>
         </form>
+        {% if import_setup_message %}
+        <a class="capture-button capture-secondary capture-wide" href="{{ url_for('settings_page') }}#uvoz">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>
+          Postavi zajedničko mjesto za uvoz
+          <span class="import-note">{{ import_setup_message }}</span>
+        </a>
+        {% else %}
         <form action="{{ url_for('import_onedrive') }}" method="post" class="js-show-overlay capture-wide">
-          <button class="capture-button capture-secondary" type="submit" title="{{ import_source_hint }}">
+          <button class="capture-button capture-secondary js-import-button" type="submit" title="{{ import_source_hint }}" data-hint="{{ import_source_hint }}" data-status-url="{{ url_for('import_source_status_json') }}">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
-            Učitaj slike računa iz zajedničkog mjesta
+            <span>Učitaj slike računa iz zajedničkog mjesta<span class="import-badge" hidden></span></span>
+            <span class="import-note" hidden></span>
           </button>
         </form>
+        {% endif %}
       </div>
       <form action="{{ url_for('upload_receipt') }}" method="post" class="capture-manual">
         <input type="hidden" name="manual" value="on" />
@@ -5515,9 +5657,17 @@ INDEX_TEMPLATE = (
         <input type="hidden" name="manual" value="on" />
         <button class="button button-secondary" type="submit"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.38 3.62a1 1 0 0 1 3 3L7.37 18.64a2 2 0 0 1-.86.5l-2.87.84a.5.5 0 0 1-.62-.62l.84-2.87a2 2 0 0 1 .5-.86z"/></svg>Ručni unos računa</button>
       </form>
-      <form action="{{ url_for('import_onedrive') }}" method="post" class="js-show-overlay">
-        <button class="button button-secondary" type="submit" title="{{ import_source_hint }}"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>Učitaj slike računa iz zajedničkog mjesta</button>
+      {% if import_setup_message %}
+      <div class="import-source-form">
+        <a class="button button-secondary" href="{{ url_for('settings_page') }}#uvoz"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>Postavi zajedničko mjesto za uvoz</a>
+        <span class="import-note">{{ import_setup_message }}</span>
+      </div>
+      {% else %}
+      <form action="{{ url_for('import_onedrive') }}" method="post" class="js-show-overlay import-source-form">
+        <button class="button button-secondary js-import-button" type="submit" title="{{ import_source_hint }}" data-hint="{{ import_source_hint }}" data-status-url="{{ url_for('import_source_status_json') }}"><svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>Učitaj slike računa iz zajedničkog mjesta<span class="import-badge" hidden></span></button>
+        <span class="import-note" hidden></span>
       </form>
+      {% endif %}
     </div>
     <div class="upload-overlay" id="upload-overlay" role="status" aria-live="polite">
       <div class="upload-overlay-spinner"></div>
@@ -5546,6 +5696,69 @@ INDEX_TEMPLATE = (
         if (overlay) overlay.classList.remove('is-visible');
       });
     </script>
+    {# Značka s brojem novih slika na zajedničkom mjestu (import_source_status()).
+       Dohvaća se nakon učitavanja, kad kartica ponovno postane vidljiva i svakih
+       poll_seconds (15 s folder, 60 s OneDrive) dok je vidljiva. Poruke idu kroz textContent. #}
+    {% raw %}
+    <script>
+      (function () {
+        var buttons = Array.prototype.slice.call(document.querySelectorAll('.js-import-button'));
+        if (!buttons.length || !window.fetch) return;
+        var statusUrl = buttons[0].dataset.statusUrl;
+        var baseTitle = document.title;
+        var pollMs = 15000;
+        var timer = null;
+
+        function newImages(n) {
+          var m10 = n % 10, m100 = n % 100;
+          if (m10 === 1 && m100 !== 11) return n + ' nova slika';
+          if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return n + ' nove slike';
+          return n + ' novih slika';
+        }
+
+        function render(status) {
+          var ok = status.state === 'ok';
+          var count = ok ? status.count : 0;
+          buttons.forEach(function (button) {
+            var badge = button.querySelector('.import-badge');
+            var note = button.closest('form').querySelector('.import-note');
+            badge.hidden = !count;
+            badge.textContent = count > 99 ? '99+' : String(count);
+            badge.setAttribute('aria-label', newImages(count));
+            button.classList.toggle('has-new', count > 0);
+            note.hidden = ok;
+            note.textContent = ok ? '' : (status.message || '');
+            var summary = ok ? (count ? newImages(count) : 'Nema novih slika') : (status.message || '');
+            button.title = summary + ' · ' + button.dataset.hint;
+          });
+          document.title = count ? '(' + count + ') ' + baseTitle : baseTitle;
+        }
+
+        function schedule() {
+          clearTimeout(timer);
+          if (document.visibilityState === 'visible') timer = setTimeout(refresh, pollMs);
+        }
+
+        function refresh() {
+          clearTimeout(timer);
+          fetch(statusUrl, { cache: 'no-store', credentials: 'same-origin' })
+            .then(function (response) { return response.ok ? response.json() : Promise.reject(response.status); })
+            .then(function (status) {
+              pollMs = Math.max(5, status.poll_seconds || 60) * 1000;
+              render(status);
+            })
+            .catch(function () { /* bez mreže: zadrži zadnje stanje */ })
+            .then(schedule);
+        }
+
+        document.addEventListener('visibilitychange', function () {
+          if (document.visibilityState === 'visible') refresh(); else clearTimeout(timer);
+        });
+        window.addEventListener('pageshow', function (event) { if (event.persisted) refresh(); });
+        refresh();
+      })();
+    </script>
+    {% endraw %}
 
     {# Grafikon po mjesecima odabrane godine (isti ?year= kao pregled kategorija).
        Načini: Ukupno | Kategorije (složeno: top 5 svakog mjeseca + "Ostale
@@ -6935,7 +7148,7 @@ SETTINGS_TEMPLATE = (
         {% endif %}
       </div>
 
-      <h1 style="margin-top: 2rem;">Zajedničko mjesto za uvoz</h1>
+      <h1 id="uvoz" style="margin-top: 2rem;">Zajedničko mjesto za uvoz</h1>
       <p class="small-text">
         Odakle gumb <strong>Učitaj slike računa iz zajedničkog mjesta</strong> uzima slike.
         Uvezena slika se nakon spremanja ili odbacivanja računa briše s izvora.
