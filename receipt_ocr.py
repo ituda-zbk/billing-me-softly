@@ -81,6 +81,21 @@ PRAVILA ZA DATUM:
 """.strip()
 
 
+# Pravila za popuste dijele oba prompta (bez vitičastih zagrada, zbog str.format()).
+# Bez njih model u batchu nasumično izostavi retke popusta (Lidl), na računima sa
+# stupcem "Popust" (Müller) doda kupon kao zasebnu stavku pa popust oduzme dvaput,
+# a bodove ispod međuzbroja ne vidi; informativni "POPUST 1,50" (Konzum) oduzme, a
+# na računima s iznosima bez i s PDV-om (METRO) uzme iznos bez PDV-a.
+_GEMINI_DISCOUNT_RULES = """
+- popusti, kuponi i umanjenja ispisani kao ZASEBAN REDAK s vlastitim negativnim iznosom (npr. "Lidl Plus popust -2,10", "Kupon Plus Gratis -2,35") su zasebne stavke s negativnim "total_price"; prepiši ih odmah ispod artikla na koji se odnose i daj im kategoriju tog artikla
+- ako račun ima stupac "Popust" (popust je u ISTOM retku kao artikl, a "Iznos" je već umanjen), prepiši samo artikl, s "total_price" iz stupca "Iznos"; tekst kupona ispod takvog artikla (npr. "Kupon 10% popusta na sve*") NIJE stavka jer nema vlastiti iznos
+- iskorišteni bodovi, poklon-bon ili vaučer između međuzbroja i iznosa za platiti (npr. "Müller bodovi 5,75") su stavka s negativnim "total_price" u kategoriji stavke s najvećim iznosom
+- redak popusta s POZITIVNIM iznosom ispod artikla (npr. "POPUST 1,50" ispod artikla čiji je "Iznos" već umanjen) samo je informacija o uštedi: NIJE stavka
+- ništa ispod iznosa za platiti nije stavka: rekapitulacija PDV-a, povratna naknada ("Pov. naknada"), ukupni popust i ušteda samo su informacija i već su uračunati u stavke
+- ako račun ima iznose bez PDV-a i s PDV-om (npr. stupci "Iznos bez PDV-a" i "Iznos s PDV-om"), "total_price" uzmi iz iznosa S PDV-om, i za artikle i za popust
+""".strip()
+
+
 # Kategorije troškova su podaci u bazi (tablica categories), a postavlja ih
 # korisnik u čarobnjaku (/setup/categories) pri prvom pokretanju ili kasnije iz
 # Postavki. DEFAULT_CATEGORIES je preporučeni skup: (naziv, opis, ikona), gdje je
@@ -311,15 +326,15 @@ JSON shema:
 Pravila:
 - decimalne zareze pretvori u točku
 - nepoznate vrijednosti postavi na null
-
-""".lstrip() + _GEMINI_DATE_RULES + "\n\n" + _gemini_category_rules()
+""".lstrip() + _GEMINI_DISCOUNT_RULES + "\n\n" + _GEMINI_DATE_RULES + "\n\n" + _gemini_category_rules()
 
 
 def gemini_batch_prompt(n: int) -> str:
     """Prompt za n slika u jednom zahtjevu, s trenutno aktivnim kategorijama."""
     return _GEMINI_VISION_BATCH_PROMPT_TEMPLATE.replace(
         "__CATEGORY_ENUM__", _gemini_category_enum()
-    ).format(n=n, date_rules=_GEMINI_DATE_RULES, category_rules=_gemini_category_rules())
+    ).format(n=n, discount_rules=_GEMINI_DISCOUNT_RULES, date_rules=_GEMINI_DATE_RULES,
+             category_rules=_gemini_category_rules())
 
 
 _GEMINI_VISION_BATCH_PROMPT_TEMPLATE = """
@@ -351,6 +366,7 @@ Vrati isključivo valjani JSON bez markdowna, ove strukture:
 Pravila:
 - decimalne zareze pretvori u točku
 - nepoznate vrijednosti postavi na null
+{discount_rules}
 - datum određuj za SVAKU sliku zasebno, samo iz te slike
 
 {date_rules}
