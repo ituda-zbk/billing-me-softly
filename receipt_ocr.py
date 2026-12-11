@@ -4035,6 +4035,62 @@ MOBILE_HEAD = """
         window.addEventListener('pageshow', update);
         document.addEventListener('DOMContentLoaded', update);
       })();
+      // Oblačić s opisom kategorije (.cat-tip[data-tip]): jedan element s position: fixed,
+      // pa ga ne odsijeca tablica ili kartica s overflow: hidden/auto. Ispod ikone, a iznad
+      // kad ispod nema mjesta; vodoravno unutar prozora. Hover na računalu, dodir/fokus na
+      // mobitelu; tekst ide kroz textContent. Delegirano, pa radi i za nove retke stavki.
+      (function () {
+        var root = document.documentElement;
+        root.classList.add('has-tips');
+        var tip = null, owner = null;
+        function hide() { if (tip) tip.hidden = true; owner = null; }
+        function show(el) {
+          var text = el.getAttribute('data-tip');
+          if (!text) { hide(); return; }
+          if (!tip) {
+            tip = document.createElement('div');
+            tip.className = 'bms-tip';
+            tip.setAttribute('role', 'tooltip');
+            document.body.appendChild(tip);
+          }
+          owner = el;
+          tip.textContent = text;
+          tip.hidden = false;
+          var r = el.getBoundingClientRect(), t = tip.getBoundingClientRect();
+          var gap = 6, margin = 8, vw = root.clientWidth, vh = window.innerHeight;
+          var bar = document.querySelector('.topbar');
+          var topLimit = bar && getComputedStyle(bar).position === 'sticky' ? bar.getBoundingClientRect().bottom + 9 : 0;
+          var top = r.bottom + gap;
+          if (top + t.height > vh - margin && r.top - gap - t.height >= topLimit + margin) top = r.top - gap - t.height;
+          var left = Math.min(Math.max(margin, r.left), vw - t.width - margin);
+          tip.style.left = Math.max(margin, left) + 'px';
+          tip.style.top = Math.max(margin, top) + 'px';
+        }
+        function target(event) { return event.target.closest ? event.target.closest('.cat-tip') : null; }
+        document.addEventListener('mouseover', function (event) { var el = target(event); if (el && el !== owner) show(el); });
+        document.addEventListener('mouseout', function (event) {
+          var el = target(event);
+          if (el && el === owner && !(event.relatedTarget && el.contains(event.relatedTarget)) && document.activeElement !== el) hide();
+        });
+        document.addEventListener('focusin', function (event) { var el = target(event); if (el) show(el); });
+        document.addEventListener('focusout', function (event) { if (target(event) === owner) hide(); });
+        document.addEventListener('keydown', function (event) { if (event.key === 'Escape') hide(); });
+        // Listanje (i ono koje izazove sam fokus ili dodir) pomiče oblačić s ikonom;
+        // skriva ga tek kad ikona izađe iz prozora.
+        var pending = false;
+        function follow() {
+          if (!owner || pending) return;
+          pending = true;
+          requestAnimationFrame(function () {
+            pending = false;
+            if (!owner) return;
+            var r = owner.getBoundingClientRect();
+            if (r.bottom < 0 || r.top > window.innerHeight || !owner.isConnected) hide(); else show(owner);
+          });
+        }
+        window.addEventListener('scroll', follow, { passive: true, capture: true });
+        window.addEventListener('resize', follow);
+      })();
     </script>"""
 
 
@@ -4366,6 +4422,29 @@ BASE_STYLE = """
   .cat-tip:hover::after,
   .cat-tip:focus::after { opacity: 1; visibility: visible; }
   .cat-tip[data-tip=""]::after { display: none; }
+  /* S JS-om (html.has-tips, skripta u MOBILE_HEAD) oblačić ne crta ::after nego jedan
+     zajednički .bms-tip s position: fixed. ::after je unutar tablica i kartica s
+     overflow: hidden/auto pa se kod zadnjih redaka odsijecao; .bms-tip se otvara iznad
+     kad ispod nema mjesta i ostaje unutar prozora. */
+  html.has-tips .cat-tip::after { display: none; }
+  .bms-tip {
+    position: fixed;
+    z-index: 60;
+    left: 0;
+    top: 0;
+    width: max-content;
+    max-width: min(22rem, calc(100vw - 16px));
+    padding: 0.55rem 0.7rem;
+    background: var(--ink);
+    color: var(--paper);
+    font: 400 0.8rem/1.45 var(--font-body);
+    text-align: left;
+    white-space: normal;
+    border-radius: 4px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+    pointer-events: none;
+  }
+  .bms-tip[hidden] { display: none; }
 
   .topbar-title {
     font-family: var(--font-display);
@@ -4714,6 +4793,7 @@ BASE_STYLE = """
     line-height: 1;
   }
 
+  .date-picker-popup.opens-up { top: auto; bottom: calc(100% + 6px); }
   .date-picker-popup {
     position: absolute;
     top: calc(100% + 6px);
@@ -5219,7 +5299,14 @@ DATE_PICKER_JS = r"""
             viewYear = selected ? selected.y : now.getFullYear();
             viewMonth = selected ? selected.m : now.getMonth();
             render();
+            popup.classList.remove('opens-up');
             popup.hidden = false;
+            // Kad ispod polja nema mjesta, a iznad ima (ispod zaglavlja), kalendar se otvara prema gore.
+            const box = popup.getBoundingClientRect();
+            const field = wrapper.getBoundingClientRect();
+            const bar = document.querySelector('.topbar');
+            const topLimit = bar && getComputedStyle(bar).position === 'sticky' ? bar.getBoundingClientRect().bottom + 9 : 0;
+            if (box.bottom > window.innerHeight - 8 && field.top - box.height - 6 >= topLimit + 8) popup.classList.add('opens-up');
           }
 
           function close() { popup.hidden = true; }
